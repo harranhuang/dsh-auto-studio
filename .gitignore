@@ -1,0 +1,33 @@
+# --- 依赖 / 构建 ---
+node_modules/
+.pnpm-store/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+*.tgz
+
+# --- 环境变量 / 密钥（绝不提交）---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# --- 日志 ---
+*.log
+npm-debug.log*
+
+# --- 操作系统 / 编辑器 ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# --- 临时 / 草稿 ---
+scratch/
+.tmp/
+
+# --- 用户提供的参考文章：不入库 ---
+*.rtf
