@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const bundle = path.join(root, 'packages', 'ent-bundle')
@@ -45,7 +45,7 @@ const tempRoot = await mkdtemp(path.join(tmpdir(), 'ent-studio-check-'))
 process.env.ENT_STUDIO_ROOT = tempRoot
 
 try {
-  const projects = await import(path.join(bundle, 'lib', 'projects.js'))
+  const projects = await import(pathToFileURL(path.join(bundle, 'lib', 'projects.js')).href)
 
   const project = await projects.createProject({ title: 'CI 冒烟项目', type: 'novel' })
   if (!project.id || !project.id.startsWith('p-')) fail('createProject id')
