@@ -1,0 +1,7 @@
+# ent-bundle：文娱工作台组合包
+#
+# 一行插入：Host 半（index.js）注册路由/工具，Client 半（client.js）注册侧栏入口与主面板。
+# 后续拆包时，这一层可以改为引用 ent-host / ent-client，而本文件保持不变。
+- insert:
+    - id: ent-bundle
+      name: '@dsh-auto-studio/ent-bundle'

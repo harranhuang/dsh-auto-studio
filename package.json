@@ -1,0 +1,14 @@
+{
+  "name": "dsh-auto-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "基于 DeepSeek Harness 的文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "packageManager": "pnpm@11.28.5"
+}
