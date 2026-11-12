@@ -1,5 +1,5 @@
 /**
- * 项目数据层（P1）：文件系统上的项目目录 + 原子写。
+ * 项目数据层（P2）：项目目录 + 原子写 + 候选稿 + 导出。
  *
  * 布局：
  *   <root>/<projectId>/
@@ -7,23 +7,26 @@
  *     characters/cards.json
  *     world/bible.json
  *     outline/outline.json
- *     chapters/*.md
+ *     chapters/*.md              # 正式正文（只能被 acceptCandidate 覆盖）
  *     episodes/*.md
  *     storyboard/*.json
- *     exports/
+ *     candidates/<candidateId>/{meta.json,content.md}
+ *     history/*.md               # 正文被覆盖前的历史快照
+ *     reviews/*.json             # 审校结果
+ *     exports/                   # 导出产物
  *
  * root = $ENT_STUDIO_ROOT 或 <Host 进程 cwd>/ent-projects。
- * P1 先用进程 cwd（dev 实例从 ~/dsh-dev/workspace 启动）；
- * 后续接入 DSH 的 workingDirectory/session 作用域。
  */
 import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 export const PROJECT_TYPES = ['novel', 'drama', 'comic']
-export const DOC_KINDS = ['world', 'characters', 'outline', 'chapter', 'episode', 'storyboard']
+export const DOC_KINDS = ['world', 'characters', 'outline', 'chapter', 'episode', 'storyboard', 'review']
+export const CANDIDATE_STATUS = ['pending', 'accepted', 'rejected']
 
 const ID_RE = /^p-[a-z0-9]{8}$/
+const CANDIDATE_RE = /^c-[a-z0-9]{8}$/
 const FILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export function projectsRoot() {
@@ -45,6 +48,13 @@ function assertTitle(title) {
 function assertType(type) {
   if (!PROJECT_TYPES.includes(type)) throw new Error(`type must be one of ${PROJECT_TYPES.join(', ')}`)
   return type
+}
+
+function assertName(name, label = 'name') {
+  if (typeof name !== 'string' || !FILE_NAME_RE.test(name)) {
+    throw new Error(`${label} must match [a-z0-9][a-z0-9._-]{0,63}`)
+  }
+  return name
 }
 
 async function atomicWriteJson(file, value) {
@@ -70,14 +80,23 @@ async function readJson(file, fallback = null) {
   }
 }
 
+async function readdirSafe(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+const PROJECT_DIRS = ['characters', 'world', 'outline', 'chapters', 'episodes', 'storyboard', 'candidates', 'history', 'reviews', 'exports']
+
 export async function createProject({ title, type }) {
   const safeTitle = assertTitle(title)
   const safeType = assertType(type)
   const id = `p-${randomBytes(4).toString('hex')}`
   const dir = projectDir(id)
-  for (const sub of ['characters', 'world', 'outline', 'chapters', 'episodes', 'storyboard', 'exports']) {
-    await mkdir(path.join(dir, sub), { recursive: true })
-  }
+  for (const sub of PROJECT_DIRS) await mkdir(path.join(dir, sub), { recursive: true })
   const now = new Date().toISOString()
   const project = { schemaVersion: 1, id, title: safeTitle, type: safeType, createdAt: now, updatedAt: now }
   await atomicWriteJson(path.join(dir, 'project.json'), project)
@@ -85,13 +104,7 @@ export async function createProject({ title, type }) {
 }
 
 export async function listProjects() {
-  let entries = []
-  try {
-    entries = await readdir(projectsRoot(), { withFileTypes: true })
-  } catch (error) {
-    if (error?.code === 'ENOENT') return []
-    throw error
-  }
+  const entries = await readdirSafe(projectsRoot())
   const projects = []
   for (const entry of entries) {
     if (!entry.isDirectory() || !ID_RE.test(entry.name)) continue
@@ -108,26 +121,24 @@ export async function getProject(projectId) {
   return project
 }
 
+async function touchProject(projectId) {
+  const project = await getProject(projectId)
+  project.updatedAt = new Date().toISOString()
+  await atomicWriteJson(path.join(projectDir(projectId), 'project.json'), project)
+  return project
+}
+
 function docPath(projectId, kind, name) {
   const dir = projectDir(projectId)
   switch (kind) {
-    case 'world':
-      return path.join(dir, 'world', 'bible.json')
-    case 'characters':
-      return path.join(dir, 'characters', 'cards.json')
-    case 'outline':
-      return path.join(dir, 'outline', 'outline.json')
-    case 'chapter':
-      if (!FILE_NAME_RE.test(String(name ?? ''))) throw new Error('chapter name must match [a-z0-9][a-z0-9._-]{0,63}')
-      return path.join(dir, 'chapters', `${name}.md`)
-    case 'episode':
-      if (!FILE_NAME_RE.test(String(name ?? ''))) throw new Error('episode name must match [a-z0-9][a-z0-9._-]{0,63}')
-      return path.join(dir, 'episodes', `${name}.md`)
-    case 'storyboard':
-      if (!FILE_NAME_RE.test(String(name ?? ''))) throw new Error('storyboard name must match [a-z0-9][a-z0-9._-]{0,63}')
-      return path.join(dir, 'storyboard', `${name}.json`)
-    default:
-      throw new Error(`kind must be one of ${DOC_KINDS.join(', ')}`)
+    case 'world': return path.join(dir, 'world', 'bible.json')
+    case 'characters': return path.join(dir, 'characters', 'cards.json')
+    case 'outline': return path.join(dir, 'outline', 'outline.json')
+    case 'chapter': return path.join(dir, 'chapters', `${assertName(name, 'chapter')}.md`)
+    case 'episode': return path.join(dir, 'episodes', `${assertName(name, 'episode')}.md`)
+    case 'storyboard': return path.join(dir, 'storyboard', `${assertName(name, 'storyboard')}.json`)
+    case 'review': return path.join(dir, 'reviews', `${assertName(name, 'review')}.json`)
+    default: throw new Error(`kind must be one of ${DOC_KINDS.join(', ')}`)
   }
 }
 
@@ -148,8 +159,192 @@ export async function saveDoc({ projectId, kind, name, content }) {
     if (typeof content !== 'string') throw new Error('content must be a string for markdown documents')
     await atomicWriteText(file, content)
   }
-  const project = await getProject(projectId)
-  project.updatedAt = new Date().toISOString()
-  await atomicWriteJson(path.join(projectDir(projectId), 'project.json'), project)
+  const project = await touchProject(projectId)
   return { projectId, kind, name: name ?? null, savedAt: project.updatedAt }
+}
+
+/* ------------------------------------------------------------------ 章节 */
+
+export async function listChapters(projectId) {
+  const dir = path.join(projectDir(projectId), 'chapters')
+  const entries = await readdirSafe(dir)
+  const chapters = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    const file = path.join(dir, entry.name)
+    const info = await stat(file)
+    chapters.push({ name: entry.name.slice(0, -3), bytes: info.size, updatedAt: info.mtime.toISOString() })
+  }
+  chapters.sort((a, b) => a.name.localeCompare(b.name))
+  return chapters
+}
+
+/* ------------------------------------------------------------------ 候选稿 */
+
+function candidateDir(projectId, candidateId) {
+  if (typeof candidateId !== 'string' || !CANDIDATE_RE.test(candidateId)) throw new Error('invalid candidateId')
+  return path.join(projectDir(projectId), 'candidates', candidateId)
+}
+
+export async function saveCandidate({ projectId, chapter, content, note }) {
+  const safeChapter = assertName(chapter, 'chapter')
+  if (typeof content !== 'string' || content.trim().length === 0) throw new Error('content must be a non-empty markdown string')
+  const id = `c-${randomBytes(4).toString('hex')}`
+  const dir = candidateDir(projectId, id)
+  const now = new Date().toISOString()
+  const meta = {
+    schemaVersion: 1,
+    id,
+    chapter: safeChapter,
+    status: 'pending',
+    note: typeof note === 'string' ? note.slice(0, 500) : '',
+    createdAt: now,
+    acceptedAt: null,
+    rejectedAt: null,
+  }
+  await mkdir(dir, { recursive: true })
+  await atomicWriteText(path.join(dir, 'content.md'), content)
+  await atomicWriteJson(path.join(dir, 'meta.json'), meta)
+  await touchProject(projectId)
+  return meta
+}
+
+export async function listCandidates({ projectId, chapter, status } = {}) {
+  const base = path.join(projectDir(projectId), 'candidates')
+  const entries = await readdirSafe(base)
+  const candidates = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !CANDIDATE_RE.test(entry.name)) continue
+    const meta = await readJson(path.join(base, entry.name, 'meta.json'))
+    if (!meta) continue
+    if (chapter && meta.chapter !== chapter) continue
+    if (status && meta.status !== status) continue
+    let preview = ''
+    try {
+      preview = (await readFile(path.join(base, entry.name, 'content.md'), 'utf8')).slice(0, 240)
+    } catch { /* content missing: keep empty preview */ }
+    candidates.push({ ...meta, preview })
+  }
+  candidates.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+  return candidates
+}
+
+export async function readCandidate({ projectId, candidateId }) {
+  const dir = candidateDir(projectId, candidateId)
+  const meta = await readJson(path.join(dir, 'meta.json'))
+  if (!meta) throw new Error('candidate not found')
+  const content = await readFile(path.join(dir, 'content.md'), 'utf8')
+  return { ...meta, content }
+}
+
+export async function acceptCandidate({ projectId, candidateId }) {
+  const candidate = await readCandidate({ projectId, candidateId })
+  if (candidate.status !== 'pending') throw new Error(`candidate is ${candidate.status}, not pending`)
+  const chapterFile = path.join(projectDir(projectId), 'chapters', `${candidate.chapter}.md`)
+  const exists = await stat(chapterFile).then(() => true).catch(() => false)
+  let historyFile = null
+  if (exists) {
+    historyFile = path.join(projectDir(projectId), 'history', `${candidate.chapter}-${Date.now()}.md`)
+    await mkdir(path.dirname(historyFile), { recursive: true })
+    await copyFile(chapterFile, historyFile)
+  }
+  await atomicWriteText(chapterFile, candidate.content)
+  const now = new Date().toISOString()
+  const meta = { ...candidate, status: 'accepted', acceptedAt: now }
+  delete meta.content
+  delete meta.preview
+  await atomicWriteJson(path.join(candidateDir(projectId, candidateId), 'meta.json'), meta)
+  await touchProject(projectId)
+  return { candidate: meta, chapter: candidate.chapter, historyFile: historyFile ? path.relative(projectDir(projectId), historyFile) : null }
+}
+
+export async function rejectCandidate({ projectId, candidateId, reason }) {
+  const candidate = await readCandidate({ projectId, candidateId })
+  if (candidate.status !== 'pending') throw new Error(`candidate is ${candidate.status}, not pending`)
+  const now = new Date().toISOString()
+  const meta = {
+    ...candidate,
+    status: 'rejected',
+    rejectedAt: now,
+    rejectReason: typeof reason === 'string' ? reason.slice(0, 500) : '',
+  }
+  delete meta.content
+  delete meta.preview
+  await atomicWriteJson(path.join(candidateDir(projectId, candidateId), 'meta.json'), meta)
+  await touchProject(projectId)
+  return { candidate: meta }
+}
+
+/* ------------------------------------------------------------------ 分镜/导出 */
+
+export async function listStoryboards(projectId) {
+  const dir = path.join(projectDir(projectId), 'storyboard')
+  const entries = await readdirSafe(dir)
+  const storyboards = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const file = path.join(dir, entry.name)
+    const info = await stat(file)
+    let shots = 0
+    try {
+      const data = JSON.parse(await readFile(file, 'utf8'))
+      const list = Array.isArray(data) ? data : Array.isArray(data?.shots) ? data.shots : []
+      shots = list.length
+    } catch { /* malformed JSON: report 0 shots */ }
+    storyboards.push({ name: entry.name.slice(0, -5), bytes: info.size, shots, updatedAt: info.mtime.toISOString() })
+  }
+  storyboards.sort((a, b) => a.name.localeCompare(b.name))
+  return storyboards
+}
+
+const SHOT_COLUMNS = ['shot', 'durationSec', 'shotSize', 'camera', 'location', 'characters', 'action', 'dialogue', 'light', 'ambient', 'prompt', 'continuity']
+
+function csvCell(value) {
+  const text = Array.isArray(value) ? value.join(' / ') : value == null ? '' : String(value)
+  if (/[",\r\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`
+  return text
+}
+
+export async function exportStoryboardCsv({ projectId, name }) {
+  const safeName = assertName(name, 'storyboard')
+  const file = path.join(projectDir(projectId), 'storyboard', `${safeName}.json`)
+  const data = JSON.parse(await readFile(file, 'utf8'))
+  const shots = Array.isArray(data) ? data : Array.isArray(data?.shots) ? data.shots : []
+  if (shots.length === 0) throw new Error('storyboard has no shots')
+  const lines = [SHOT_COLUMNS.join(','), ...shots.map(shot => SHOT_COLUMNS.map(column => csvCell(shot[column])).join(','))]
+  const out = path.join(projectDir(projectId), 'exports', `${safeName}.shots.csv`)
+  await atomicWriteText(out, `${lines.join('\n')}\n`)
+  await touchProject(projectId)
+  return { path: path.relative(projectDir(projectId), out), shots: shots.length, columns: SHOT_COLUMNS }
+}
+
+export async function exportNovel(projectId) {
+  const project = await getProject(projectId)
+  const chapters = await listChapters(projectId)
+  if (chapters.length === 0) throw new Error('no chapters to export')
+  const blocks = [`# ${project.title}`]
+  for (const chapter of chapters) {
+    const content = await readFile(path.join(projectDir(projectId), 'chapters', `${chapter.name}.md`), 'utf8')
+    blocks.push(`## ${chapter.name}\n\n${content.trim()}`)
+  }
+  const out = path.join(projectDir(projectId), 'exports', 'novel.md')
+  await atomicWriteText(out, `${blocks.join('\n\n')}\n`)
+  await touchProject(projectId)
+  return { path: path.relative(projectDir(projectId), out), chapters: chapters.length }
+}
+
+export async function projectOverview(projectId) {
+  const project = await getProject(projectId)
+  const [chapters, candidates, storyboards] = await Promise.all([
+    listChapters(projectId),
+    listCandidates({ projectId }),
+    listStoryboards(projectId),
+  ])
+  return {
+    project,
+    chapters,
+    candidates,
+    pendingCandidates: candidates.filter(candidate => candidate.status === 'pending').length,
+    storyboards,
+  }
 }

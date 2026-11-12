@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+/**
+ * 跨平台最小检查（CI 用）：
+ *   1. JS 语法检查；
+ *   2. JSON 解析检查；
+ *   3. 数据层端到端：项目 → 文档 → 候选稿 → 采纳/历史 → 导出小说/分镜 CSV。
+ *
+ * 不依赖 DSH 运行时，可在 macOS / Windows / Linux 直接跑：
+ *   node scripts/check.mjs
+ */
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const bundle = path.join(root, 'packages', 'ent-bundle')
+
+function fail(message) {
+  console.error('FAIL:', message)
+  process.exit(1)
+}
+
+function ok(message) {
+  console.log('ok:', message)
+}
+
+// 1) 语法
+for (const file of ['index.js', 'client.js', 'lib/projects.js']) {
+  const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
+  if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
+  ok(`${file} syntax`)
+}
+
+// 2) JSON
+for (const file of ['package.json', 'locale/en.json', 'locale/zh.json']) {
+  JSON.parse(readFileSync(path.join(bundle, file), 'utf8'))
+  ok(`${file} json`)
+}
+
+// 3) 数据层端到端
+const tempRoot = await mkdtemp(path.join(tmpdir(), 'ent-studio-check-'))
+process.env.ENT_STUDIO_ROOT = tempRoot
+
+try {
+  const projects = await import(path.join(bundle, 'lib', 'projects.js'))
+
+  const project = await projects.createProject({ title: 'CI 冒烟项目', type: 'novel' })
+  if (!project.id || !project.id.startsWith('p-')) fail('createProject id')
+  ok(`createProject ${project.id}`)
+
+  const list = await projects.listProjects()
+  if (list.length !== 1) fail('listProjects length')
+  ok('listProjects')
+
+  await projects.saveDoc({ projectId: project.id, kind: 'characters', content: { characters: [{ name: '林夏' }] } })
+  await projects.saveDoc({ projectId: project.id, kind: 'outline', content: { chapters: [{ name: 'ch-001', goal: '开场钩子' }] } })
+  const doc = await projects.readDoc({ projectId: project.id, kind: 'characters' })
+  if (doc.content.characters[0].name !== '林夏') fail('doc roundtrip')
+  ok('doc read/save')
+
+  const c1 = await projects.saveCandidate({ projectId: project.id, chapter: 'ch-001', content: '# 第一章\n\n初稿。', note: '初稿' })
+  const pending = await projects.listCandidates({ projectId: project.id, status: 'pending' })
+  if (pending.length !== 1) fail('candidate pending')
+  await projects.acceptCandidate({ projectId: project.id, candidateId: c1.id })
+  const chapter = await projects.readDoc({ projectId: project.id, kind: 'chapter', name: 'ch-001' })
+  if (!chapter.content.includes('初稿')) fail('accept wrote chapter')
+  ok('candidate accept')
+
+  const c2 = await projects.saveCandidate({ projectId: project.id, chapter: 'ch-001', content: '# 第一章\n\n修订稿。', note: '修订' })
+  const accepted2 = await projects.acceptCandidate({ projectId: project.id, candidateId: c2.id })
+  if (!accepted2.historyFile) fail('history snapshot missing')
+  ok('history snapshot')
+
+  const novel = await projects.exportNovel(project.id)
+  if (!novel.path.endsWith('novel.md')) fail('novel export path')
+  ok(`novel export (${novel.chapters} chapters)`)
+
+  await projects.saveDoc({
+    projectId: project.id,
+    kind: 'storyboard',
+    name: 'ep-001',
+    content: [
+      { shot: 1, durationSec: 3, shotSize: '全景', camera: '固定', location: '街道', characters: ['林夏'], action: '雨夜撑伞', prompt: 'cinematic rain street', continuity: '首帧起始' },
+      { shot: 2, durationSec: 2.5, shotSize: '特写', camera: '推', location: '街道', characters: ['林夏'], action: '眼神, 回头', dialogue: '谁？', prompt: 'close-up rain face', continuity: '接镜 1 尾帧' },
+    ],
+  })
+  const csv = await projects.exportStoryboardCsv({ projectId: project.id, name: 'ep-001' })
+  if (csv.shots !== 2) fail('storyboard export shots')
+  ok(`storyboard csv (${csv.shots} shots, ${csv.columns.length} columns)`)
+
+  const overview = await projects.projectOverview(project.id)
+  if (overview.chapters.length !== 1 || overview.storyboards.length !== 1) fail('overview counts')
+  ok('project overview')
+
+  console.log('\nALL CHECKS PASSED')
+} finally {
+  await rm(tempRoot, { recursive: true, force: true })
+}

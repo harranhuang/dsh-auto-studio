@@ -219,7 +219,7 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
   3. 在 Windows 的 DSH 开发实例（源码 clone 或已装 Desktop 的独立 profile）安装/更新 bundle；
   4. 按 `docs/03` 的冒烟清单跑：安装 → 启动 → 中文/长路径读写 → 导出 → 重启恢复；
   5. 把结果（成功/失败、截图、日志）回写 issue 或 commit 说明。
-- **CI（待建）**：GitHub Actions，`macos-latest` + `windows-latest` 跑构建/冒烟；第一版只做最小检查。
+- **CI**：GitHub Actions（`.github/workflows/ci.yml`），`macos-latest` + `windows-latest` 跑 `node scripts/check.mjs`（语法 + 数据层端到端）。
 
 ### 8.1 秘密管理（强制）
 
@@ -276,14 +276,15 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 - 开发环境/隔离/Windows 策略（[docs/03](./docs/03-dev-env-and-windows.zh.md)）；
 - 私有 GitHub 仓库（`harranhuang/dsh-auto-studio`）；
 - **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过；
-- **P1 基础（2026-11-13）**：项目数据模型（`project.json` + 7 个子目录）、4 个工具（`ent_project_create/list`、`ent_doc_read/save`）、3 页签工作台（项目总览 / 小说 / 短剧·漫剧）、`ent-studio` preset、3 个随包技能；dev 实例验证通过（路由 CRUD、boot graph、client bundle、preset 行、skills 同步）。
+- **P1 基础（2026-11-13）**：项目数据模型、4 个工具、3 页签工作台、`ent-studio` preset、3 个随包技能；
+- **P2 候选稿与导出（2026-11-13）**：12 个工具（项目/文档/候选稿/导出）、候选稿采纳 + 历史快照、小说 md 导出、分镜 CSV 导出、工作台小说/短剧页签可用；CI workflow（macOS + Windows）与 `scripts/check.mjs` 已就绪。
 
-**未开始**：章节/分镜编辑器、候选稿/审阅/采纳流程、导出工具、图像/视频生成、CI、Windows 真机验证。
+**未开始**：正文在线编辑/审校对比视图、图像/视频生成、preset 工具白名单、session 工作区作用域、Windows 真机验证。
 
 **下一步**：
-1. **P2 小说闭环**：章纲 → 草稿 → 候选稿对比/采纳 → 审校 → 导出 md；
-2. **P2 短剧闭环**：剧本 → 分镜表（结构化字段）→ 提示词 CSV 导出；
-3. 建 GitHub Actions 最小 CI（macOS + Windows 冒烟）。
+1. **P3 编辑与审阅**：正文编辑器、候选稿 diff/对比、审校结果展示；
+2. **P3 生成接入**：图像（封面/角色参考图）+ 成本预估 + 后台任务；
+3. 在 Windows 上跑 GitHub Actions 之外的冒烟（办公室电脑 `git pull` 验证）。
 
 ---
 

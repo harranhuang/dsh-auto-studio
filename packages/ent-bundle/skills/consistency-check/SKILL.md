@@ -31,6 +31,11 @@ description: Use before finalizing or exporting a novel/short-drama project to r
 2. **问题列表**：文件 + 字段 + 原文 + 问题 + 建议
 3. **下一步**：建议先修哪 1–3 项
 
+## 保存结果
+
+- 用 `ent_doc_save({projectId, kind:'review', name:'ch-001'（或 ep-001）, content:{...}})` 把检查结果写入 `reviews/`；
+- 阻断问题未解决时，不要 `ent_chapter_candidate_accept`，也不要导出。
+
 ## 约束
 
 - 检查是确定性的：不调用模型也能给出结论；

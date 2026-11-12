@@ -1,14 +1,10 @@
 /**
- * ent-bundle：Host 半（P1）。
+ * ent-bundle：Host 半（P2）。
  *
  * 职责：
- *   1. 工作台 HTTP 路由（项目列表/创建 + 健康检查）；
- *   2. 注册 4 个模型工具（项目创建/列表、文档读写）；
- *   3. 把随包技能同步到 $DSH_HOME/skills（P1；后续改为 preset 作用域托管）。
- *
- * 注意：
- *   - 生产环境需加鉴权（参考 dsh-media-desk 的 connection.requestRejection）；
- *   - 工具目前注册在全局，P1 先保证可用；P2 用 preset 隔离服务做白名单。
+ *   1. 工作台 HTTP 路由（项目/候选稿/导出）；
+ *   2. 注册模型工具（项目、文档、候选稿、导出）；
+ *   3. 把随包技能同步到 $DSH_HOME/skills（P2 仍为全局；P3 改 preset 作用域）。
  */
 import { cp, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -18,20 +14,27 @@ import { fileURLToPath } from 'node:url'
 import {
   DOC_KINDS,
   PROJECT_TYPES,
+  acceptCandidate,
   createProject,
+  exportNovel,
+  exportStoryboardCsv,
+  listCandidates,
   listProjects,
+  projectOverview,
+  readCandidate,
   readDoc,
+  rejectCandidate,
+  saveCandidate,
   saveDoc,
 } from './lib/projects.js'
 
 export const name = 'ent-bundle'
 
-/** Web 路由 + 工具注册表。 */
 export const inject = ['webServer', 'tools']
 
 const API_PREFIX = '/api/ent-studio'
 const SKILLS_DIR = fileURLToPath(new URL('./skills/', import.meta.url))
-const MAX_BODY = 1_000_000
+const MAX_BODY = 2_000_000
 
 function sendJson(res, statusCode, body) {
   res.statusCode = statusCode
@@ -56,7 +59,6 @@ async function readJsonBody(req) {
   }
 }
 
-/** 把随包技能同步到用户技能根（P1 简化；后续改为 preset 作用域）。 */
 async function syncBundledSkills(ctx) {
   try {
     const dshHome = process.env.DSH_HOME ?? path.join(homedir(), '.dsh')
@@ -88,18 +90,14 @@ const TOOL_DEFS = [
       },
       required: ['title', 'type'],
     },
-    async execute(args) {
-      return createProject({ title: args.title, type: args.type })
-    },
+    async execute(args) { return createProject({ title: args.title, type: args.type }) },
   },
   {
     name: 'ent_project_list',
     description: 'List existing entertainment projects in the workspace.',
     parameters: {
       type: 'object',
-      properties: {
-        type: { type: 'string', enum: PROJECT_TYPES, description: 'Optional type filter.' },
-      },
+      properties: { type: { type: 'string', enum: PROJECT_TYPES, description: 'Optional type filter.' } },
     },
     async execute(args) {
       const projects = await listProjects()
@@ -107,37 +105,122 @@ const TOOL_DEFS = [
     },
   },
   {
+    name: 'ent_project_overview',
+    description: 'Read one project overview: chapters, candidates (pending counts) and storyboards.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' } },
+      required: ['projectId'],
+    },
+    async execute(args) { return projectOverview(args.projectId) },
+  },
+  {
     name: 'ent_doc_read',
-    description: 'Read one structured document of a project (world bible, characters, outline, chapter, episode, storyboard).',
+    description: 'Read one structured document of a project (world bible, characters, outline, chapter, episode, storyboard, review).',
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', description: 'Project id returned by ent_project_create/list.' },
-        kind: { type: 'string', enum: DOC_KINDS, description: 'Document kind.' },
-        name: { type: 'string', description: 'Document name for chapter/episode/storyboard, e.g. ch-001 or ep-001.' },
+        projectId: { type: 'string' },
+        kind: { type: 'string', enum: DOC_KINDS },
+        name: { type: 'string', description: 'Document name for chapter/episode/storyboard/review.' },
       },
       required: ['projectId', 'kind'],
     },
-    async execute(args) {
-      return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name })
-    },
+    async execute(args) { return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name }) },
   },
   {
     name: 'ent_doc_save',
-    description: 'Create or replace one structured document in a project. Chapters/episodes are markdown; world/characters/outline/storyboard are JSON.',
+    description: 'Create or replace one structured document in a project. Chapters/episodes are markdown; world/characters/outline/storyboard/review are JSON.',
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', description: 'Project id returned by ent_project_create/list.' },
-        kind: { type: 'string', enum: DOC_KINDS, description: 'Document kind.' },
-        name: { type: 'string', description: 'Document name for chapter/episode/storyboard, e.g. ch-001 or ep-001.' },
-        content: { description: 'Markdown string for chapter/episode; JSON value for world/characters/outline/storyboard.' },
+        projectId: { type: 'string' },
+        kind: { type: 'string', enum: DOC_KINDS },
+        name: { type: 'string' },
+        content: { description: 'Markdown string for chapter/episode; JSON value for others.' },
       },
       required: ['projectId', 'kind', 'content'],
     },
-    async execute(args) {
-      return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content })
+    async execute(args) { return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content }) },
+  },
+  {
+    name: 'ent_chapter_candidate_save',
+    description: 'Save a candidate draft for a chapter. Never overwrites the official chapter; the author must accept it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        chapter: { type: 'string', description: 'Chapter name, e.g. ch-001.' },
+        content: { type: 'string', description: 'Markdown draft content.' },
+        note: { type: 'string', description: 'Short note about this draft (what changed and why).' },
+      },
+      required: ['projectId', 'chapter', 'content'],
     },
+    async execute(args) { return saveCandidate({ projectId: args.projectId, chapter: args.chapter, content: args.content, note: args.note }) },
+  },
+  {
+    name: 'ent_chapter_candidates_list',
+    description: 'List candidate drafts of a project, optionally filtered by chapter or status.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        chapter: { type: 'string' },
+        status: { type: 'string', enum: ['pending', 'accepted', 'rejected'] },
+      },
+      required: ['projectId'],
+    },
+    async execute(args) { return { candidates: await listCandidates({ projectId: args.projectId, chapter: args.chapter, status: args.status }) } },
+  },
+  {
+    name: 'ent_chapter_candidate_read',
+    description: 'Read one candidate draft with its full markdown content.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
+      required: ['projectId', 'candidateId'],
+    },
+    async execute(args) { return readCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
+  },
+  {
+    name: 'ent_chapter_candidate_accept',
+    description: 'Accept a pending candidate: write it to the official chapter, keep the previous version in history.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
+      required: ['projectId', 'candidateId'],
+    },
+    async execute(args) { return acceptCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
+  },
+  {
+    name: 'ent_chapter_candidate_reject',
+    description: 'Reject a pending candidate with an optional reason.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' }, reason: { type: 'string' } },
+      required: ['projectId', 'candidateId'],
+    },
+    async execute(args) { return rejectCandidate({ projectId: args.projectId, candidateId: args.candidateId, reason: args.reason }) },
+  },
+  {
+    name: 'ent_novel_export',
+    description: 'Export all official chapters of a project into exports/novel.md.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' } },
+      required: ['projectId'],
+    },
+    async execute(args) { return exportNovel(args.projectId) },
+  },
+  {
+    name: 'ent_storyboard_export_csv',
+    description: 'Export one storyboard JSON into a shot-table CSV under exports/.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, name: { type: 'string', description: 'Storyboard name, e.g. ep-001.' } },
+      required: ['projectId', 'name'],
+    },
+    async execute(args) { return exportStoryboardCsv({ projectId: args.projectId, name: args.name }) },
   },
 ]
 
@@ -148,22 +231,63 @@ export function apply(ctx) {
     handler: async (req, res) => {
       try {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-        const rel = url.pathname.slice(API_PREFIX.length) || '/'
+        const parts = url.pathname.slice(API_PREFIX.length).split('/').filter(Boolean)
+        const method = req.method ?? 'GET'
 
-        if (rel === '/ping' && (req.method === 'GET' || req.method === 'HEAD')) {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.2.0', scope: 'P1', time: new Date().toISOString() })
+        if (parts.length === 1 && parts[0] === 'ping') {
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.3.0', scope: 'P2', time: new Date().toISOString() })
           return
         }
 
-        if (rel === '/projects' && req.method === 'GET') {
-          sendJson(res, 200, { ok: true, projects: await listProjects() })
+        if (parts.length === 1 && parts[0] === 'projects') {
+          if (method === 'GET') { sendJson(res, 200, { ok: true, projects: await listProjects() }); return }
+          if (method === 'POST') {
+            const body = await readJsonBody(req)
+            sendJson(res, 201, { ok: true, project: await createProject({ title: body.title, type: body.type }) })
+            return
+          }
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'overview' && method === 'GET') {
+          sendJson(res, 200, { ok: true, ...(await projectOverview(parts[1])) })
           return
         }
 
-        if (rel === '/projects' && req.method === 'POST') {
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'candidates') {
+          if (method === 'GET') {
+            sendJson(res, 200, { ok: true, candidates: await listCandidates({ projectId: parts[1], chapter: url.searchParams.get('chapter') ?? undefined, status: url.searchParams.get('status') ?? undefined }) })
+            return
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req)
+            sendJson(res, 201, { ok: true, candidate: await saveCandidate({ projectId: parts[1], chapter: body.chapter, content: body.content, note: body.note }) })
+            return
+          }
+        }
+
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'candidates' && parts[4] === 'accept' && method === 'POST') {
+          sendJson(res, 200, { ok: true, ...(await acceptCandidate({ projectId: parts[1], candidateId: parts[3] })) })
+          return
+        }
+
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'candidates' && parts[4] === 'reject' && method === 'POST') {
           const body = await readJsonBody(req)
-          sendJson(res, 201, { ok: true, project: await createProject({ title: body.title, type: body.type }) })
+          sendJson(res, 200, { ok: true, ...(await rejectCandidate({ projectId: parts[1], candidateId: parts[3], reason: body.reason })) })
           return
+        }
+
+        if (parts.length === 2 && parts[0] === 'projects' && parts[1] === 'export') {
+          // 不会到达：export 是 /projects/:id/export（3 段），保留防御
+          sendJson(res, 404, { ok: false, error: 'not-found' })
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'export' && method === 'POST') {
+          const body = await readJsonBody(req)
+          const projectId = parts[1]
+          if (body.kind === 'novel') { sendJson(res, 200, { ok: true, ...(await exportNovel(projectId)) }); return }
+          if (body.kind === 'storyboard') { sendJson(res, 200, { ok: true, ...(await exportStoryboardCsv({ projectId, name: body.name })) }); return }
+          throw Object.assign(new Error('kind must be novel or storyboard'), { status: 400 })
         }
 
         sendJson(res, 404, { ok: false, error: 'not-found', path: url.pathname })
@@ -177,6 +301,6 @@ export function apply(ctx) {
     ctx.effect(() => ctx.tools.register({ ...definition, output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
 
-  ctx.logger?.info?.('[ent-bundle] ready: routes + 4 tools')
+  ctx.logger?.info?.(`[ent-bundle] ready: routes + ${TOOL_DEFS.length} tools`)
   void syncBundledSkills(ctx)
 }

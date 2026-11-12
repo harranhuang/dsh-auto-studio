@@ -34,7 +34,7 @@ description: Use when turning a short-drama / motion-comic script into a shot li
 2. 按场次拆分镜头；每场先定「总时长 + 节奏」，再逐镜填字段。
 3. 写入 `ent_doc_save` kind=`storyboard`, name=`ep-00N`。
 4. 自检：时长合计是否接近目标；人物是否都在人物卡中；相邻镜头衔接是否写明；提示词是否复用同一套风格描述。
-5. 导出：向用户确认后，把分镜表转 CSV/Markdown 写入 `exports/`（P2 提供专用导出工具）。
+5. 导出：用 `ent_storyboard_export_csv({projectId, name:'ep-00N'})` 生成 `exports/ep-00N.shots.csv`。
 
 ## 约束
 
