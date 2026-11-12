@@ -276,3 +276,33 @@ DSH_HOME=~/dsh-dev/home pnpm dsh web --patch ./dev.patch.yml --no-open --port 30
 1. **"跨平台雷区"不是"禁止 Mac 开发"**，而是"在 Mac 上写得爽、到 Windows 才炸"的那类问题（原生模块、路径、文件锁、shell、编码、安装器）。它们有成熟的规避写法（见 9.2），也有成熟的验证手段（见 9.3）。
 2. **不要在 Apple Silicon 上用 x64 Windows 虚拟机当唯一验收环境**：能跑但很慢；Parallels 默认装的是 Windows ARM，x64 应用/原生模块走模拟，结论不代表真机。可靠做法是 GitHub Actions `windows-latest` + 云 Windows x64 或实体机。
 3. 一句话：**Mac 开发不是风险，"只在 Mac 上验证"才是风险。** 如果你的时间只够做一件事，优先把 Windows CI 冒烟搭起来，而不是换开发机。
+
+---
+
+## 13. 已踩坑：macOS 桌面内置 Node 不能直接跑 npm 安装的 DSH
+
+**现象**（2026-11-13 实测）：
+
+用桌面应用自带的 Node 24.21 跑 `pnpm add @deepseek-ai/dsh@0.2.2-rc.2` 装出来的 CLI，启动即失败：
+
+```
+dsh: fatal uncaught exception: dsh: host preparation failed:
+No usable native binding found for node-addon-require-builtin-darwin-arm64 (auto)
+...
+(code signature ... not valid for use in process: mapping process and mapped file
+ (non-platform) have different Team IDs)
+```
+
+**根因**：桌面 Electron/Node 是 hardened runtime 签名；npm 预编译原生模块
+（`node-addon-require-builtin`）签名 Team ID 不同，macOS 的 library validation 拒绝加载。
+
+**修复**：用**官方 Node 24 二进制**（ad-hoc 签名，无该限制）跑 npm CLI 路线：
+
+- 从 npmmirror 下载 `node-v24.22.3-darwin-arm64.tar.gz`（53MB，比 nodejs.org 快）；
+- 用官方 Node + pnpm 11.28.5 安装 `@deepseek-ai/dsh@0.2.2-rc.2` 到 `~/dsh-dev/cli`；
+- 用 `~/dsh-dev/bin/{node,pnpm}` 两个 shim 统一 PATH（脚本见仓库 `scripts/dev-env.sh`）。
+
+**结论**：
+- 只做**插件开发**：npm CLI + 独立 `DSH_HOME` 就够，不必编译 DSH 源码；
+- 要改 **DSH 自身 UI/内核**：再用源码 checkout + `pnpm run build`（官方 Node 24 构建，不要用桌面内置 Node）；
+- 日常桌面 DSH 始终不受影响。

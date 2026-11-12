@@ -153,21 +153,53 @@ packages/
 ### 7.2 隔离原则（不碰日常 DSH）
 
 - 日常 DSH：`/Applications/DeepSeek Harness.app` + `~/.dsh`（app.asar 只读，**不修改**）；
-- 开发 DSH：`~/dsh-dev/deepseek-harness`（checkout `dsh-v0.2.2-rc.2`）+ `~/dsh-dev/home`（独立 `DSH_HOME`）；
+- 开发实例：独立 `DSH_HOME=~/dsh-dev/home` + 独立 profile（本机用 `web`）；
 - 产品仓库（本仓库）：`~/dsh-auto-studio`，只放代码/文档，不装 DSH。
 
-```bash
-# 一次性
-nvm install 24 && nvm use 24
-corepack enable && corepack prepare pnpm@11.28.5 --activate
-git clone https://github.com/deepseek-ai/deepseek-harness.git ~/dsh-dev/deepseek-harness
-cd ~/dsh-dev/deepseek-harness && git checkout dsh-v0.2.2-rc.2
-pnpm install && pnpm run build
+### 7.3 当前验证过的开发实例（P0 使用，npm CLI 路线）
 
-# 开发实例
-export DSH_HOME="$HOME/dsh-dev/home"
-pnpm run dev:web --no-open --port 3081
+> 为什么不用桌面应用内置的 Node：桌面 Electron 是 hardened runtime 签名，加载
+> npm 预编译原生模块（`node-addon-require-builtin`）会报
+> `different Team IDs`。用**官方 Node 24 + npm CLI** 没有这个限制。
+
+本机已验证（2026-11-13）：
+
+- Node **24.22.3**（官方二进制，走 npmmirror 镜像）
+- pnpm **11.28.5**（`pnpm.cjs` + 上面的 Node）
+- DSH CLI **0.2.2-rc.2**（pnpm 安装到 `~/dsh-dev/cli`）
+- 隔离 home：`~/dsh-dev/home`，profile `web`
+
+一次性安装（换机时照做）：
+
+```bash
+mkdir -p ~/dsh-dev
+# 1) 官方 Node 24（镜像）
+curl -L -o ~/dsh-dev/node24.tar.gz \
+  'https://cdn.npmmirror.com/binaries/node/v24.22.3/node-v24.22.3-darwin-arm64.tar.gz'
+tar -xzf ~/dsh-dev/node24.tar.gz -C ~/dsh-dev
+
+# 2) pnpm（官方 tarball）
+curl -L -o /tmp/pnpm.tgz 'https://registry.npmjs.org/pnpm/-/pnpm-11.28.5.tgz'
+mkdir -p ~/dsh-dev/pnpm
+tar -xzf /tmp/pnpm.tgz -C ~/dsh-dev/pnpm --strip-components=1
+
+# 3) DSH CLI
+mkdir -p ~/dsh-dev/{bin,cli,home,workspace}
+printf '{"name":"dsh-dev-cli","private":true,"type":"module"}\n' > ~/dsh-dev/cli/package.json
+cd ~/dsh-dev/cli && "$HOME/dsh-dev/node-v24.22.3-darwin-arm64/bin/node" \
+  "$HOME/dsh-dev/pnpm/bin/pnpm.cjs" add @deepseek-ai/dsh@0.2.2-rc.2
 ```
+
+日常开发：
+
+```bash
+. scripts/dev-env.sh      # 设置 DSH_HOME / PATH / CLI
+scripts/dev-install.sh    # 把 packages/ent-bundle 装进隔离的 web profile
+scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token 的 URL）
+```
+
+> 想改 DSH 自身 UI/内核时，仍可用源码 checkout 路线（`git clone` +
+> `pnpm install && pnpm run build` + `pnpm run dev:web`）；只做插件开发时 npm CLI 更轻。
 
 红线：不改 `app.asar`；不把开发插件装进 `desktop` profile；不手写 `~/.dsh/profiles/*` 的 `package.json`/patch；开发一定显式设 `DSH_HOME`。
 
@@ -241,13 +273,15 @@ pnpm run dev:web --no-open --port 3081
 **已完成**：
 - 9 个同类项目的架构拆解（[docs/01](./docs/01-architecture-teardown.zh.md)）；
 - 全链条功能清单 + MVP + 数据模型 + 里程碑（[docs/02](./docs/02-product-blueprint.zh.md)）；
-- 开发环境/隔离/Windows 策略（[docs/03](./docs/03-dev-env-and-windows.zh.md)）。
+- 开发环境/隔离/Windows 策略（[docs/03](./docs/03-dev-env-and-windows.zh.md)）；
+- 私有 GitHub 仓库（`harranhuang/dsh-auto-studio`）；
+- **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过（ping 200、boot graph 含 `ent-bundle`、client bundle 200、404 正确）。
 
-**未开始**：代码、GitHub 仓库、CI。
+**未开始**：项目数据模型与业务工具、preset/技能、3 个页面、CI、Windows 真机验证。
 
-**下一步（需确认）**：
-1. 建立私有 GitHub 仓库并推送本仓库（认证方式见下）；
-2. 搭 P0 骨架（`packages/ent-bundle` + 3 页 + 数据模型 + preset）+ 本地 dev 实例验证；
+**下一步**：
+1. **P1 小说闭环**：项目数据模型 + 项目/文档/章纲/草稿/候选/采纳/导出工具 + 小说工作台页面；
+2. **P1 短剧闭环**：分集大纲/剧本/分镜表/提示词导出；
 3. 建 GitHub Actions 最小 CI（macOS + Windows 冒烟）。
 
 ---
