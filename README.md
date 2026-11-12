@@ -275,13 +275,14 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 - 全链条功能清单 + MVP + 数据模型 + 里程碑（[docs/02](./docs/02-product-blueprint.zh.md)）；
 - 开发环境/隔离/Windows 策略（[docs/03](./docs/03-dev-env-and-windows.zh.md)）；
 - 私有 GitHub 仓库（`harranhuang/dsh-auto-studio`）；
-- **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过（ping 200、boot graph 含 `ent-bundle`、client bundle 200、404 正确）。
+- **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过；
+- **P1 基础（2026-11-13）**：项目数据模型（`project.json` + 7 个子目录）、4 个工具（`ent_project_create/list`、`ent_doc_read/save`）、3 页签工作台（项目总览 / 小说 / 短剧·漫剧）、`ent-studio` preset、3 个随包技能；dev 实例验证通过（路由 CRUD、boot graph、client bundle、preset 行、skills 同步）。
 
-**未开始**：项目数据模型与业务工具、preset/技能、3 个页面、CI、Windows 真机验证。
+**未开始**：章节/分镜编辑器、候选稿/审阅/采纳流程、导出工具、图像/视频生成、CI、Windows 真机验证。
 
 **下一步**：
-1. **P1 小说闭环**：项目数据模型 + 项目/文档/章纲/草稿/候选/采纳/导出工具 + 小说工作台页面；
-2. **P1 短剧闭环**：分集大纲/剧本/分镜表/提示词导出；
+1. **P2 小说闭环**：章纲 → 草稿 → 候选稿对比/采纳 → 审校 → 导出 md；
+2. **P2 短剧闭环**：剧本 → 分镜表（结构化字段）→ 提示词 CSV 导出；
 3. 建 GitHub Actions 最小 CI（macOS + Windows 冒烟）。
 
 ---

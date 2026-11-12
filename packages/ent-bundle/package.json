@@ -1,9 +1,9 @@
 {
   "name": "@dsh-auto-studio/ent-bundle",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）— P0 骨架",
+  "description": "文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）— P1：项目数据模型 + 工具 + 3 页签",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -14,12 +14,18 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "presets/*.yml",
+    "skills/**/*",
+    "lib/**/*",
     "locale/*.json",
     "README.md"
   ],
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": [
+        "./cordis.patch.yml",
+        "./presets/ent.patch.yml"
+      ]
     },
     "client": {
       "platform": "web",

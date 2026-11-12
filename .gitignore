@@ -25,6 +25,9 @@ Thumbs.db
 .idea/
 .vscode/
 
+# --- 本地项目数据（开发时可能落在仓库 cwd）---
+ent-projects/
+
 # --- 临时 / 草稿 ---
 scratch/
 .tmp/

@@ -1,38 +1,57 @@
-# @dsh-auto-studio/ent-bundle（P0 骨架）
+# @dsh-auto-studio/ent-bundle（P1）
 
-文娱垂直工作台的最小可安装 bundle：**Host 路由 + Client 侧栏入口 + 主面板页面**，用于验证双半链路与开发流程。
+文娱垂直工作台的 bundle：**项目数据模型 + 4 个 Agent 工具 + 3 页签工作台 + preset + 技能**。
 
-## 这个版本做了什么
+## P1 能力
 
-- Host 半（`index.js`）：`inject = ['webServer']`，注册 `GET /api/ent-studio/ping`。
-- Client 半（`client.js`）：注册 `sidebar.panellist` 入口（侧栏「文娱工作台」）与 `main` keyed 面板（页面），页面会请求 Host 的 ping 并展示结果。
-- 组合包清单（`package.json`）：`dsh.bundle.patch` + `dsh.client`；无运行时依赖。
-- 展示元信息（`locale/en.json`、`locale/zh.json`）。
+| 能力 | 说明 |
+|---|---|
+| Host 路由 | `GET /api/ent-studio/ping`、`GET/POST /api/ent-studio/projects` |
+| Agent 工具 | `ent_project_create`、`ent_project_list`、`ent_doc_read`、`ent_doc_save` |
+| 项目数据模型 | `<root>/<projectId>/`：`project.json` + `characters/` + `world/` + `outline/` + `chapters/` + `episodes/` + `storyboard/` + `exports/` |
+| 工作台页面 | 侧栏「文娱工作台」+ 主面板 3 页签：项目总览 / 小说 / 短剧·漫剧 |
+| Agent preset | `ent-studio`「文娱工作台」：persona + fs 工具 + 技能 + todo/ask/present |
+| 随包技能 | `novel-chapter`、`drama-storyboard`、`consistency-check`（P1 同步到 `$DSH_HOME/skills`） |
 
-## 安装到开发 profile
+项目根目录：`$ENT_STUDIO_ROOT`，未设置时为 **Host 进程 cwd** 下的 `ent-projects/`（P1 简化；后续接入 session/workspace 作用域）。
 
-前提：一个**独立的** DSH 开发实例（见仓库 `docs/03-dev-env-and-windows.zh.md`），不要装进日常 `desktop` profile。
+## 安装到开发实例
 
 ```bash
-cd ~/dsh-dev/deepseek-harness           # DSH 源码 checkout（或使用 npm 版 dsh）
-export DSH_HOME="$HOME/dsh-dev/home"    # 隔离 home
-
-pnpm dsh plugin --profile dev add file:/Users/hhr/dsh-auto-studio/packages/ent-bundle
-pnpm dsh --profile dev --dump-config | grep -A2 ent-bundle
-pnpm dsh --profile dev web --no-open --port 3081
+cd ~/dsh-auto-studio
+. scripts/dev-env.sh
+scripts/dev-install.sh     # 用 link: 安装（源码改动即时可见）
+scripts/dev-web.sh         # http://127.0.0.1:3081，首次输出带 token 的 URL
 ```
 
-打开 `http://127.0.0.1:3081`，侧栏应出现「文娱工作台」；点击后主面板显示 Host ping 的 JSON。
+> 用 `link:` 安装（而不是 `file:`）才能在改代码后不用重装；`file:` 会在 profile 里留一份拷贝。
 
-## 验收
+## 验证清单（P1）
 
-1. `--dump-config` 出现 `# == @dsh-auto-studio/ent-bundle` 层；
-2. 侧栏出现「文娱工作台」；
-3. 点击后页面显示 `{"ok":true,"service":"ent-studio",...}`；
-4. 卸载后（`dsh plugin --profile dev remove @dsh-auto-studio/ent-bundle`）侧栏入口消失、重启无报错。
+1. `--dump-config` 出现 `ent-bundle` 与 `preset-ent-studio` 两行；
+2. `GET /api/ent-studio/ping` 返回 `{"ok":true,...,"scope":"P1"}`；
+3. `POST /api/ent-studio/projects` 创建项目 → 工作区出现 `<root>/<projectId>/` 标准目录；
+4. 页面侧栏出现「文娱工作台」，3 个页签可切换，项目总览可新建/选择项目；
+5. 会话模式选择器出现「文娱工作台」预设；
+6. `$DSH_HOME/skills/` 下出现 3 个技能目录。
 
-## 下一步
+## 结构
 
-- 增加项目数据模型与工具（`ent_project_create`、`ent_doc_read/save`、`ent_storyboard_save`、`ent_export`）；
-- 增加 preset（文娱工作台，白名单）与随包技能；
-- 再按需拆成 `ent-host` / `ent-client` / `ent-preset` / `ent-bundle`。
+```
+packages/ent-bundle/
+  package.json          # dsh.bundle.patch(2 个) + dsh.client
+  cordis.patch.yml      # 插件行
+  presets/ent.patch.yml # 文娱 preset
+  index.js              # Host：路由 + 工具 + 技能同步
+  client.js             # Client：侧栏 + 3 页签
+  lib/projects.js       # 项目/文档数据层（原子写、路径校验）
+  skills/*/SKILL.md     # 3 个随包技能
+  locale/{zh,en}.json   # 展示元信息
+```
+
+## 已知限制（P1）
+
+- 工具全局注册，尚未按 preset 隔离（P2 用 `entMode` 隔离服务做白名单）；
+- 章节/分镜只是数据与占位页面，编辑器、候选稿、导出在 P2；
+- Host 路由未加鉴权（仅本地开发实例使用；上生产前补 `connection.requestRejection`）；
+- 项目根用进程 cwd（P2 接 `workingDirectory`/session 作用域）。

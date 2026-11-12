@@ -5,4 +5,4 @@ HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 . "$HERE/dev-env.sh"
 
 BUNDLE="$(CDPATH= cd -- "$HERE/.." && pwd)/packages/ent-bundle"
-node "$DSH_DEV_CLI" plugin --profile web add "file:$BUNDLE"
+node "$DSH_DEV_CLI" plugin --profile web add "link:$BUNDLE"
