@@ -175,7 +175,7 @@ pnpm run dev:web --no-open --port 3081
 
 ## 8. GitHub 工作流（私有仓库）
 
-- **仓库**：`dsh-auto-studio`，**私有**，默认分支 `main`；
+- **仓库**：[`harranhuang/dsh-auto-studio`](https://github.com/harranhuang/dsh-auto-studio)（**私有**，默认分支 `main`）；
 - **协作方式**：本机（Mac）开发提交 → 推送到私有仓库 → 办公室 Windows `git pull` 验证；
 - **分支**：`main` 保持可运行；功能分支 `feat/<slug>`、修复 `fix/<slug>`；
 - **提交信息**：`type(scope): summary`（type：feat/fix/docs/chore/refactor/test），正文写"为什么"与验证方式；
