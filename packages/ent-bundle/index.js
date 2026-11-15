@@ -31,6 +31,7 @@ import {
   saveChapter,
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
+import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
 
 export const name = 'ent-bundle'
 
@@ -96,7 +97,7 @@ export function apply(ctx) {
         }
 
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.5.0', scope: 'P4', root: projectsRoot(), time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.6.0', scope: 'P5', root: projectsRoot(), time: new Date().toISOString() })
           return
         }
 
@@ -169,7 +170,7 @@ export function apply(ctx) {
         }
 
         if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'assets' && method === 'GET') {
-          sendJson(res, 200, { ok: true, assets: await listAssets(parts[1]), provider: imageProviderStatus() })
+          sendJson(res, 200, { ok: true, assets: await listAssets(parts[1]), provider: imageProviderStatus(), ttsProvider: ttsProviderStatus() })
           return
         }
 
@@ -188,6 +189,16 @@ export function apply(ctx) {
             ok: true,
             asset: await generateImage({ projectId: parts[1], prompt: body.prompt, name: body.name, size: body.size }),
             provider: imageProviderStatus(),
+          })
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'audio' && method === 'POST') {
+          const body = await readJsonBody(req)
+          sendJson(res, 200, {
+            ok: true,
+            asset: await generateSpeech({ projectId: parts[1], text: body.text, name: body.name, voice: body.voice }),
+            ttsProvider: ttsProviderStatus(),
           })
           return
         }

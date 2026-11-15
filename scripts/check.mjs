@@ -29,7 +29,7 @@ function ok(message) {
 }
 
 // 1) 语法
-for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js']) {
+for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js']) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
   ok(`${file} syntax`)
@@ -128,8 +128,14 @@ try {
   ok('asset save/read')
 
   const server = http.createServer((request, response) => {
-    request.resume()
+    const chunks = []
+    request.on('data', chunk => chunks.push(chunk))
     request.on('end', () => {
+      if (request.url && request.url.includes('/audio/speech')) {
+        response.writeHead(200, { 'content-type': 'audio/mpeg' })
+        response.end(Buffer.from('49443304000000000000', 'hex'))
+        return
+      }
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
     })
@@ -153,6 +159,24 @@ try {
     try { await images.generateImage({ projectId: project.id, prompt: 'again', name: 'cover-003' }) } catch { budgetRejected = true }
     if (!budgetRejected) fail('image budget not enforced')
     ok('image generation (mock) + budget')
+
+    process.env.ENT_TTS_BASE_URL = `http://127.0.0.1:${port}/v1`
+    process.env.ENT_TTS_API_KEY = 'test-key'
+    process.env.ENT_TTS_MODEL = 'mock-tts'
+    process.env.ENT_TTS_VOICE = 'alloy'
+    process.env.ENT_TTS_COST_USD = '0.015'
+    process.env.ENT_TTS_BUDGET_USD = '1'
+    const audio = await import(pathToFileURL(path.join(bundle, 'lib', 'audio.js')).href)
+    if (!audio.ttsProviderStatus().configured) fail('tts provider status')
+    const speech = await audio.generateSpeech({ projectId: project.id, text: '你好，世界。', name: 'vo-001' })
+    if (!speech.file.endsWith('.mp3')) fail('tts asset file')
+    const speechFile = await projects.readAssetFile({ projectId: project.id, file: speech.file })
+    if (speechFile.mime !== 'audio/mpeg') fail('tts asset mime')
+    process.env.ENT_TTS_BUDGET_USD = '0.001'
+    let ttsBudgetRejected = false
+    try { await audio.generateSpeech({ projectId: project.id, text: 'again', name: 'vo-002' }) } catch { ttsBudgetRejected = true }
+    if (!ttsBudgetRejected) fail('tts budget not enforced')
+    ok('tts generation (mock) + budget')
   } finally {
     await new Promise(resolve => server.close(resolve))
   }

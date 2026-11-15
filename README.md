@@ -279,14 +279,15 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 - **P1 基础（2026-11-13）**：项目数据模型、4 个工具、3 页签工作台、`ent-studio` preset、3 个随包技能；
 - **P2 候选稿与导出（2026-11-13）**：12 个工具、候选稿采纳 + 历史快照、小说 md / 分镜 CSV 导出、工作台页签；
 - **P3 编辑·审阅·资产（2026-11-15）**：章节在线编辑（保存留 history）、候选稿 diff 对比、审校结果展示、资产库与图像生成工具、路由鉴权、15 个工具；
-- **P4 preset 作用域工具（2026-11-15）**：业务工具从 Host 全局注册移入 preset 作用域（`./preset.js`，只有「文娱工作台」会话可见）；`/ping` 返回项目根；新增 [Windows 冒烟验收清单](./docs/04-windows-smoke.md)。
+- **P4 preset 作用域工具（2026-11-15）**：业务工具从 Host 全局注册移入 preset 作用域（`./preset.js`）；`/ping` 返回项目根；新增 [Windows 冒烟验收清单](./docs/04-windows-smoke.md)；
+- **P5 TTS 配音（2026-11-15）**：`ent_tts_generate`/`ent_tts_status`（17 个工具）、OpenAI 兼容 `/audio/speech`、音频资产（`assets/audio/`）、成本/预算记账、工作台配音表单与音频播放；CI 覆盖 mock TTS。
 
-**未开始**：session/workspace 作用域、视频/配音生成、任务队列/取消/重试、Windows 真机人工验收。
+**未开始**：session/workspace 作用域、生成任务队列（后台/取消/重试）、视频生成、Windows 真机人工验收。
 
 **下一步**：
-1. 办公室 Windows 按 [docs/04](./docs/04-windows-smoke.md) 跑一遍真机冒烟；
-2. **P5 作用域与任务**：项目根接 session workspace；图像生成改后台任务（jobs）+ 取消/重试；
-3. **P5 生成扩展**：TTS/配音，再接视频。
+1. 办公室 Windows 按 [docs/04](./docs/04-windows-smoke.md) 跑真机冒烟（含 TTS）；
+2. **P6 任务化**：图像/TTS 改后台任务（jobs）+ 取消/重试/进度；
+3. **P6 视频**：图生视频工具与分镜批量生成。
 
 ---
 

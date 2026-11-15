@@ -250,63 +250,91 @@ window.__ModuleLoader__.load({
 
     function AssetsPanel(props) {
       const { project, onChanged } = props
-      const [state, setState] = React.useState({ assets: [], provider: null, loading: true })
+      const [state, setState] = React.useState({ assets: [], provider: null, ttsProvider: null, loading: true })
       const [prompt, setPrompt] = React.useState('')
-      const [name, setName] = React.useState('')
+      const [imageName, setImageName] = React.useState('')
+      const [speechText, setSpeechText] = React.useState('')
+      const [speechName, setSpeechName] = React.useState('')
+      const [voice, setVoice] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [message, setMessage] = React.useState(null)
 
       const load = React.useCallback(async () => {
         try {
           const json = await api(`/projects/${project.id}/assets`)
-          setState({ assets: json.assets ?? [], provider: json.provider ?? null, loading: false })
+          setState({ assets: json.assets ?? [], provider: json.provider ?? null, ttsProvider: json.ttsProvider ?? null, loading: false })
         } catch (error) {
-          setState({ assets: [], provider: null, loading: false })
+          setState({ assets: [], provider: null, ttsProvider: null, loading: false })
           setMessage('资产加载失败：' + String(error?.message ?? error))
         }
       }, [project.id])
       React.useEffect(() => { void load() }, [load])
 
-      async function generate() {
+      async function generateImage() {
         if (!prompt.trim() || busy) return
         setBusy(true); setMessage(null)
         try {
-          const assetName = (name.trim() || ('img-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
+          const assetName = (imageName.trim() || ('img-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
           const json = await api(`/projects/${project.id}/images`, {
             method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ prompt: prompt.trim(), name: assetName }),
           })
-          setMessage(`已生成：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
-          setPrompt(''); setName('')
+          setMessage(`已生成图像：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
+          setPrompt(''); setImageName('')
           await load()
           if (onChanged) await onChanged()
         } catch (error) {
-          setMessage('生成失败：' + String(error?.message ?? error))
+          setMessage('图像生成失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
+      async function generateSpeech() {
+        if (!speechText.trim() || busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const assetName = (speechName.trim() || ('vo-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
+          const json = await api(`/projects/${project.id}/audio`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: speechText.trim(), name: assetName, voice: voice.trim() || undefined }),
+          })
+          setMessage(`已生成配音：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
+          setSpeechText(''); setSpeechName(''); setVoice('')
+          await load()
+          if (onChanged) await onChanged()
+        } catch (error) {
+          setMessage('配音生成失败：' + String(error?.message ?? error))
         } finally { setBusy(false) }
       }
 
       const provider = state.provider
+      const ttsProvider = state.ttsProvider
+      const images = state.assets.filter(asset => String(asset.mime ?? '').startsWith('image/') || asset.kind === 'image')
+      const audios = state.assets.filter(asset => String(asset.mime ?? '').startsWith('audio/') || asset.kind === 'audio')
+      const inputStyle = { flex: '1 1 320px', fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text }
+
       return h(Card, null,
-        h(SectionTitle, { title: '资产 / 参考图' }),
+        h(SectionTitle, { title: '资产 / 参考图 / 配音' }),
         h(Feedback, { message }),
+
+        h('div', { style: { fontSize: 12, fontWeight: 600, margin: '4px 0 6px' } }, '图像'),
         provider && !provider.configured
-          ? h(Muted, null, '未配置图像供应商。设置环境变量 ENT_IMAGE_BASE_URL / ENT_IMAGE_API_KEY 后重启实例；Agent 也可调用 ent_image_generate。')
+          ? h(Muted, null, '未配置图像供应商。设置 ENT_IMAGE_BASE_URL / ENT_IMAGE_API_KEY 后重启实例；Agent 也可调用 ent_image_generate。')
           : h(Muted, null, `图像供应商：${provider?.model ?? '?'}，单张约 $${provider?.costUsd ?? '?'}，项目预算 $${provider?.budgetUsd ?? '?'}。`),
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, marginBottom: 10 } },
           h('input', {
-            value: prompt, onChange: event => setPrompt(event.target.value), placeholder: '画面提示词（如：雨夜霓虹街道，女主撑伞，电影感）',
-            style: { flex: '1 1 380px', fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+            value: prompt, onChange: event => setPrompt(event.target.value), placeholder: '图像提示词（如：雨夜霓虹街道，女主撑伞，电影感）',
+            style: inputStyle,
           }),
           h('input', {
-            value: name, onChange: event => setName(event.target.value), placeholder: '资产名（可选，如 cover-001）',
-            style: { width: 200, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+            value: imageName, onChange: event => setImageName(event.target.value), placeholder: '资产名（可选，如 cover-001）',
+            style: { width: 190, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
           }),
-          h(Button, { primary: true, disabled: busy || !prompt.trim() || !provider?.configured, onClick: generate }, busy ? '生成中…' : '生成图像')
+          h(Button, { primary: true, disabled: busy || !prompt.trim() || !provider?.configured, onClick: generateImage }, busy ? '生成中…' : '生成图像')
         ),
-        state.assets.length === 0
+        images.length === 0
           ? h(Muted, null, '还没有图片资产。')
           : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 } },
-              state.assets.map(asset => h('div', { key: asset.id, style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 8 } },
+              images.map(asset => h('div', { key: asset.id, style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 8 } },
                 h('img', {
                   src: `/api/ent-studio/projects/${project.id}/assets/${asset.file}`,
                   alt: asset.prompt ?? asset.id,
@@ -315,6 +343,41 @@ window.__ModuleLoader__.load({
                 h('div', { style: { fontSize: 11, marginTop: 6, fontWeight: 600 } }, asset.id),
                 h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 2, maxHeight: 30, overflow: 'hidden' } }, asset.prompt ?? ''),
                 h('div', { style: { fontSize: 10.5, color: COLORS.muted } }, `${asset.model ?? ''} · $${asset.costUsd ?? 0}`)
+              ))
+            ),
+
+        h('div', { style: { height: 1, background: COLORS.border, margin: '14px 0' } }),
+        h('div', { style: { fontSize: 12, fontWeight: 600, margin: '4px 0 6px' } }, '配音 / TTS'),
+        ttsProvider && !ttsProvider.configured
+          ? h(Muted, null, '未配置 TTS 供应商。设置 ENT_TTS_BASE_URL / ENT_TTS_API_KEY（或复用图像供应商环境变量）后重启实例。')
+          : h(Muted, null, `TTS：${ttsProvider?.model ?? '?'} · 音色 ${ttsProvider?.voice ?? '?'} · 单次约 $${ttsProvider?.costUsd ?? '?'} · 预算 $${ttsProvider?.budgetUsd ?? '?'}。`),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, marginBottom: 10, alignItems: 'flex-start' } },
+          h('textarea', {
+            value: speechText, onChange: event => setSpeechText(event.target.value),
+            placeholder: '台词/旁白（≤5000 字）',
+            style: { ...inputStyle, minHeight: 54, resize: 'vertical', fontFamily: 'inherit' },
+          }),
+          h('input', {
+            value: voice, onChange: event => setVoice(event.target.value), placeholder: '音色（可选，如 alloy / 角色音色 id）',
+            style: { width: 190, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+          }),
+          h('input', {
+            value: speechName, onChange: event => setSpeechName(event.target.value), placeholder: '资产名（可选，如 vo-ep001-001）',
+            style: { width: 190, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+          }),
+          h(Button, { primary: true, disabled: busy || !speechText.trim() || !ttsProvider?.configured, onClick: generateSpeech }, busy ? '生成中…' : '生成配音')
+        ),
+        audios.length === 0
+          ? h(Muted, null, '还没有配音资产。')
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              audios.map(asset => h('div', { key: asset.id, style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 8 } },
+                h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `${asset.id} · ${asset.model ?? ''} · ${asset.voice ?? ''}`),
+                h('audio', {
+                  controls: true,
+                  src: `/api/ent-studio/projects/${project.id}/assets/${asset.file}`,
+                  style: { width: '100%', height: 30 },
+                }),
+                h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 4 } }, String(asset.text ?? '').slice(0, 120))
               ))
             )
       )

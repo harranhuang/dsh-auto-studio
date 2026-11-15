@@ -96,7 +96,7 @@ export async function createProject({ title, type }) {
   const safeType = assertType(type)
   const id = `p-${randomBytes(4).toString('hex')}`
   const dir = projectDir(id)
-  for (const sub of [...PROJECT_DIRS, 'assets/images']) await mkdir(path.join(dir, sub), { recursive: true })
+  for (const sub of [...PROJECT_DIRS, 'assets/images', 'assets/audio', 'assets/videos']) await mkdir(path.join(dir, sub), { recursive: true })
   const now = new Date().toISOString()
   const project = { schemaVersion: 1, id, title: safeTitle, type: safeType, createdAt: now, updatedAt: now }
   await atomicWriteJson(path.join(dir, 'project.json'), project)
@@ -391,12 +391,32 @@ export async function listAssets(projectId) {
   return Array.isArray(registry?.assets) ? registry.assets : []
 }
 
+const EXT_BY_MIME = {
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
+  'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+  'audio/mp4': 'm4a', 'audio/m4a': 'm4a', 'audio/ogg': 'ogg',
+  'video/mp4': 'mp4', 'video/webm': 'webm',
+}
+const MIME_BY_EXT = {
+  png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg',
+  mp4: 'video/mp4', webm: 'video/webm',
+}
+
+function assetFolderForMime(mime) {
+  if (String(mime).startsWith('image/')) return 'images'
+  if (String(mime).startsWith('audio/')) return 'audio'
+  if (String(mime).startsWith('video/')) return 'videos'
+  return 'misc'
+}
+
 export async function saveAsset({ projectId, name, bytes, mime, meta }) {
   const safeName = assertName(name, 'asset')
   if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error('bytes must be a non-empty Buffer')
-  const dir = path.join(projectDir(projectId), 'assets', 'images')
+  const ext = EXT_BY_MIME[mime] || 'bin'
+  const folder = assetFolderForMime(mime)
+  const dir = path.join(projectDir(projectId), 'assets', folder)
   await mkdir(dir, { recursive: true })
-  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png'
   const file = `${safeName}.${ext}`
   await writeFile(path.join(dir, file), bytes)
   const registry = await readJson(registryPath(projectId), { assets: [] })
@@ -419,13 +439,15 @@ export async function saveAsset({ projectId, name, bytes, mime, meta }) {
 
 export async function readAssetFile({ projectId, file }) {
   const safeFile = path.basename(String(file ?? ''))
-  if (!FILE_NAME_RE.test(safeFile.replace(/\.(png|jpg|webp)$/i, '')) || !/\.(png|jpg|webp)$/i.test(safeFile)) {
+  const match = /\.([a-z0-9]+)$/i.exec(safeFile)
+  const ext = match?.[1]?.toLowerCase()
+  if (!ext || !MIME_BY_EXT[ext] || !FILE_NAME_RE.test(safeFile.slice(0, -ext.length - 1))) {
     throw new Error('invalid asset file')
   }
-  const full = path.join(projectDir(projectId), 'assets', 'images', safeFile)
+  const folder = ext === 'png' || ext === 'jpg' || ext === 'webp' ? 'images' : ext === 'mp4' || ext === 'webm' ? 'videos' : 'audio'
+  const full = path.join(projectDir(projectId), 'assets', folder, safeFile)
   const bytes = await readFile(full)
-  const mime = safeFile.endsWith('.png') ? 'image/png' : safeFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg'
-  return { file: safeFile, mime, bytes }
+  return { file: safeFile, mime: MIME_BY_EXT[ext], bytes }
 }
 
 function runsPath(projectId) {

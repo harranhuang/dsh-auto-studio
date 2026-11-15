@@ -27,6 +27,7 @@ import {
   saveDoc,
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
+import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
 
 export const name = 'ent-tools'
 
@@ -216,6 +217,30 @@ const TOOL_DEFS = [
       required: ['projectId'],
     },
     async execute(args) { return { reviews: await listReviews(args.projectId) } },
+  },
+  {
+    name: 'ent_tts_generate',
+    description: 'Generate a voice-over (TTS) clip through the configured OpenAI-compatible provider, save it as an audio asset, and record cost in the run ledger.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        text: { type: 'string', description: 'Voice-over text (max 5000 characters).' },
+        name: { type: 'string', description: 'Asset id / file stem, e.g. vo-ep001-001 or linxia-line01.' },
+        voice: { type: 'string', description: 'Optional voice id (provider specific); defaults to ENT_TTS_VOICE.' },
+      },
+      required: ['projectId', 'text', 'name'],
+    },
+    async execute(args) { return generateSpeech({ projectId: args.projectId, text: args.text, name: args.name, voice: args.voice }) },
+  },
+  {
+    name: 'ent_tts_status',
+    description: 'Report whether the TTS provider is configured, plus model/voice/cost/budget defaults.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+    async execute() { return ttsProviderStatus() },
   },
 ]
 
