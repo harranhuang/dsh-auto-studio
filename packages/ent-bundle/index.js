@@ -1,10 +1,11 @@
 /**
- * ent-bundle：Host 半（P2）。
+ * ent-bundle：Host 半（P4）。
  *
  * 职责：
- *   1. 工作台 HTTP 路由（项目/候选稿/导出）；
- *   2. 注册模型工具（项目、文档、候选稿、导出）；
- *   3. 把随包技能同步到 $DSH_HOME/skills（P2 仍为全局；P3 改 preset 作用域）。
+ *   1. 工作台 HTTP 路由（项目/文档/候选稿/资产/导出）；
+ *   2. 把随包技能同步到 $DSH_HOME/skills；
+ *   3. 业务工具不在这里注册——它们在 preset 作用域的 ./preset.js 里，
+ *      只有选择「文娱工作台」预设的会话才看得到 ent_* 工具。
  */
 import { cp, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -12,8 +13,6 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
-  DOC_KINDS,
-  PROJECT_TYPES,
   acceptCandidate,
   createProject,
   exportNovel,
@@ -26,17 +25,16 @@ import {
   readAssetFile,
   readCandidate,
   readChapter,
-  readDoc,
+  projectsRoot,
   rejectCandidate,
   saveCandidate,
   saveChapter,
-  saveDoc,
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 
 export const name = 'ent-bundle'
 
-export const inject = ['webServer', 'tools', 'connection']
+export const inject = ['webServer', 'connection']
 
 const API_PREFIX = '/api/ent-studio'
 const SKILLS_DIR = fileURLToPath(new URL('./skills/', import.meta.url))
@@ -79,192 +77,6 @@ async function syncBundledSkills(ctx) {
   }
 }
 
-const TEXT_OUTPUT = {
-  schema: { type: 'object', additionalProperties: true },
-  render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-}
-
-const TOOL_DEFS = [
-  {
-    name: 'ent_project_create',
-    description: 'Create a novel / short-drama / motion-comic project workspace with its standard directories.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Project title (1..80 characters).' },
-        type: { type: 'string', enum: PROJECT_TYPES, description: 'Project type.' },
-      },
-      required: ['title', 'type'],
-    },
-    async execute(args) { return createProject({ title: args.title, type: args.type }) },
-  },
-  {
-    name: 'ent_project_list',
-    description: 'List existing entertainment projects in the workspace.',
-    parameters: {
-      type: 'object',
-      properties: { type: { type: 'string', enum: PROJECT_TYPES, description: 'Optional type filter.' } },
-    },
-    async execute(args) {
-      const projects = await listProjects()
-      return { projects: args.type ? projects.filter(project => project.type === args.type) : projects }
-    },
-  },
-  {
-    name: 'ent_project_overview',
-    description: 'Read one project overview: chapters, candidates (pending counts) and storyboards.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return projectOverview(args.projectId) },
-  },
-  {
-    name: 'ent_doc_read',
-    description: 'Read one structured document of a project (world bible, characters, outline, chapter, episode, storyboard, review).',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        kind: { type: 'string', enum: DOC_KINDS },
-        name: { type: 'string', description: 'Document name for chapter/episode/storyboard/review.' },
-      },
-      required: ['projectId', 'kind'],
-    },
-    async execute(args) { return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name }) },
-  },
-  {
-    name: 'ent_doc_save',
-    description: 'Create or replace one structured document in a project. Chapters/episodes are markdown; world/characters/outline/storyboard/review are JSON.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        kind: { type: 'string', enum: DOC_KINDS },
-        name: { type: 'string' },
-        content: { description: 'Markdown string for chapter/episode; JSON value for others.' },
-      },
-      required: ['projectId', 'kind', 'content'],
-    },
-    async execute(args) { return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content }) },
-  },
-  {
-    name: 'ent_chapter_candidate_save',
-    description: 'Save a candidate draft for a chapter. Never overwrites the official chapter; the author must accept it.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        chapter: { type: 'string', description: 'Chapter name, e.g. ch-001.' },
-        content: { type: 'string', description: 'Markdown draft content.' },
-        note: { type: 'string', description: 'Short note about this draft (what changed and why).' },
-      },
-      required: ['projectId', 'chapter', 'content'],
-    },
-    async execute(args) { return saveCandidate({ projectId: args.projectId, chapter: args.chapter, content: args.content, note: args.note }) },
-  },
-  {
-    name: 'ent_chapter_candidates_list',
-    description: 'List candidate drafts of a project, optionally filtered by chapter or status.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        chapter: { type: 'string' },
-        status: { type: 'string', enum: ['pending', 'accepted', 'rejected'] },
-      },
-      required: ['projectId'],
-    },
-    async execute(args) { return { candidates: await listCandidates({ projectId: args.projectId, chapter: args.chapter, status: args.status }) } },
-  },
-  {
-    name: 'ent_chapter_candidate_read',
-    description: 'Read one candidate draft with its full markdown content.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return readCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
-  },
-  {
-    name: 'ent_chapter_candidate_accept',
-    description: 'Accept a pending candidate: write it to the official chapter, keep the previous version in history.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return acceptCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
-  },
-  {
-    name: 'ent_chapter_candidate_reject',
-    description: 'Reject a pending candidate with an optional reason.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' }, reason: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return rejectCandidate({ projectId: args.projectId, candidateId: args.candidateId, reason: args.reason }) },
-  },
-  {
-    name: 'ent_novel_export',
-    description: 'Export all official chapters of a project into exports/novel.md.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return exportNovel(args.projectId) },
-  },
-  {
-    name: 'ent_storyboard_export_csv',
-    description: 'Export one storyboard JSON into a shot-table CSV under exports/.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, name: { type: 'string', description: 'Storyboard name, e.g. ep-001.' } },
-      required: ['projectId', 'name'],
-    },
-    async execute(args) { return exportStoryboardCsv({ projectId: args.projectId, name: args.name }) },
-  },
-  {
-    name: 'ent_image_generate',
-    description: 'Generate one image through the configured OpenAI-compatible image provider, save it as a project asset, and record cost in the run ledger.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        prompt: { type: 'string', description: 'Image prompt.' },
-        name: { type: 'string', description: 'Asset id / file stem, e.g. cover-001 or chr-linxia.' },
-        size: { type: 'string', description: 'Optional size, e.g. 1024x1024.' },
-      },
-      required: ['projectId', 'prompt', 'name'],
-    },
-    async execute(args) { return generateImage({ projectId: args.projectId, prompt: args.prompt, name: args.name, size: args.size }) },
-  },
-  {
-    name: 'ent_assets_list',
-    description: 'List generated/imported image assets of a project, including prompt, model and cost metadata.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return { assets: await listAssets(args.projectId), provider: imageProviderStatus() } },
-  },
-  {
-    name: 'ent_reviews_list',
-    description: 'List review results stored under reviews/ for a project.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return { reviews: await listReviews(args.projectId) } },
-  },
-]
-
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
@@ -284,7 +96,7 @@ export function apply(ctx) {
         }
 
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.4.0', scope: 'P3', time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.5.0', scope: 'P4', root: projectsRoot(), time: new Date().toISOString() })
           return
         }
 
@@ -392,10 +204,6 @@ export function apply(ctx) {
     },
   }), 'ent-studio: /api/ent-studio routes')
 
-  for (const definition of TOOL_DEFS) {
-    ctx.effect(() => ctx.tools.register({ ...definition, output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
-  }
-
-  ctx.logger?.info?.(`[ent-bundle] ready: routes + ${TOOL_DEFS.length} tools`)
+  ctx.logger?.info?.('[ent-bundle] ready: routes (tools live in preset scope)')
   void syncBundledSkills(ctx)
 }

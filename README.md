@@ -278,14 +278,15 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 - **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过；
 - **P1 基础（2026-11-13）**：项目数据模型、4 个工具、3 页签工作台、`ent-studio` preset、3 个随包技能；
 - **P2 候选稿与导出（2026-11-13）**：12 个工具、候选稿采纳 + 历史快照、小说 md / 分镜 CSV 导出、工作台页签；
-- **P3 编辑·审阅·资产（2026-11-15）**：章节在线编辑（保存留 history）、候选稿 diff 对比、审校结果展示、资产库与图像生成工具（OpenAI 兼容 provider，成本/预算记账）、路由鉴权（connection.requestRejection）、15 个工具、CI 检查覆盖 P3。
+- **P3 编辑·审阅·资产（2026-11-15）**：章节在线编辑（保存留 history）、候选稿 diff 对比、审校结果展示、资产库与图像生成工具、路由鉴权、15 个工具；
+- **P4 preset 作用域工具（2026-11-15）**：业务工具从 Host 全局注册移入 preset 作用域（`./preset.js`，只有「文娱工作台」会话可见）；`/ping` 返回项目根；新增 [Windows 冒烟验收清单](./docs/04-windows-smoke.md)。
 
-**未开始**：preset 工具白名单（entMode 隔离）、session/workspace 作用域、视频/配音生成、Windows 真机人工验收。
+**未开始**：session/workspace 作用域、视频/配音生成、任务队列/取消/重试、Windows 真机人工验收。
 
 **下一步**：
-1. **P4 作用域与白名单**：`entMode` 隔离服务 + 按 preset 挂载工具；项目根接 session workspace；
-2. **P4 生成扩展**：视频/配音工具 + 任务队列/取消/重试；
-3. 办公室 Windows 真机 `git pull` 冒烟（按 docs/03 清单）。
+1. 办公室 Windows 按 [docs/04](./docs/04-windows-smoke.md) 跑一遍真机冒烟；
+2. **P5 作用域与任务**：项目根接 session workspace；图像生成改后台任务（jobs）+ 取消/重试；
+3. **P5 生成扩展**：TTS/配音，再接视频。
 
 ---
 

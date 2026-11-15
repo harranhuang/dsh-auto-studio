@@ -58,3 +58,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+          # 业务工具只在「文娱工作台」preset 作用域注册（其他模式看不到 ent_* 工具）。
+          - id: ent-tools
+            name: '@dsh-auto-studio/ent-bundle/preset'

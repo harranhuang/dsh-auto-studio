@@ -29,7 +29,7 @@ function ok(message) {
 }
 
 // 1) 语法
-for (const file of ['index.js', 'client.js', 'lib/projects.js']) {
+for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js']) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
   ok(`${file} syntax`)
@@ -39,6 +39,15 @@ for (const file of ['index.js', 'client.js', 'lib/projects.js']) {
 for (const file of ['package.json', 'locale/en.json', 'locale/zh.json']) {
   JSON.parse(readFileSync(path.join(bundle, file), 'utf8'))
   ok(`${file} json`)
+}
+
+// 2.5) preset 插件导出（不调用 apply，只校验契约）
+{
+  const preset = await import(pathToFileURL(path.join(bundle, 'preset.js')).href)
+  if (preset.name !== 'ent-tools') fail('preset.name')
+  if (!Array.isArray(preset.inject) || !preset.inject.includes('tools')) fail('preset.inject')
+  if (typeof preset.apply !== 'function') fail('preset.apply')
+  ok('preset-scoped tool plugin exports')
 }
 
 // 3) 数据层端到端

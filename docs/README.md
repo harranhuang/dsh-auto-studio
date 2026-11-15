@@ -13,6 +13,7 @@
 | [01-architecture-teardown.zh.md](./01-architecture-teardown.zh.md) | 9 个同类项目的架构拆解（包结构、源码、数据模型、工具、UI、跨平台、可借鉴点） | 决定"抄什么、不抄什么" |
 | [02-product-blueprint.zh.md](./02-product-blueprint.zh.md) | 小说 + 短剧/漫剧全链条的产品蓝图、完整功能清单、MVP 范围、数据模型、里程碑、评测与风险 | 决定"做什么、先做什么" |
 | [03-dev-env-and-windows.zh.md](./03-dev-env-and-windows.zh.md) | macOS 开发环境、与日常 DSH 的隔离方案、Windows 目标策略、版本升级与打包 | 决定"怎么安全地开发" |
+| [04-windows-smoke.md](./04-windows-smoke.md) | Windows 办公室电脑的安装/冒烟/回滚清单 | 交付前真机验收 |
 
 ## 三句话结论
 
