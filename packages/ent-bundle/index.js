@@ -18,19 +18,25 @@ import {
   createProject,
   exportNovel,
   exportStoryboardCsv,
+  listAssets,
   listCandidates,
   listProjects,
+  listReviews,
   projectOverview,
+  readAssetFile,
   readCandidate,
+  readChapter,
   readDoc,
   rejectCandidate,
   saveCandidate,
+  saveChapter,
   saveDoc,
 } from './lib/projects.js'
+import { generateImage, imageProviderStatus } from './lib/images.js'
 
 export const name = 'ent-bundle'
 
-export const inject = ['webServer', 'tools']
+export const inject = ['webServer', 'tools', 'connection']
 
 const API_PREFIX = '/api/ent-studio'
 const SKILLS_DIR = fileURLToPath(new URL('./skills/', import.meta.url))
@@ -222,6 +228,41 @@ const TOOL_DEFS = [
     },
     async execute(args) { return exportStoryboardCsv({ projectId: args.projectId, name: args.name }) },
   },
+  {
+    name: 'ent_image_generate',
+    description: 'Generate one image through the configured OpenAI-compatible image provider, save it as a project asset, and record cost in the run ledger.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        prompt: { type: 'string', description: 'Image prompt.' },
+        name: { type: 'string', description: 'Asset id / file stem, e.g. cover-001 or chr-linxia.' },
+        size: { type: 'string', description: 'Optional size, e.g. 1024x1024.' },
+      },
+      required: ['projectId', 'prompt', 'name'],
+    },
+    async execute(args) { return generateImage({ projectId: args.projectId, prompt: args.prompt, name: args.name, size: args.size }) },
+  },
+  {
+    name: 'ent_assets_list',
+    description: 'List generated/imported image assets of a project, including prompt, model and cost metadata.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' } },
+      required: ['projectId'],
+    },
+    async execute(args) { return { assets: await listAssets(args.projectId), provider: imageProviderStatus() } },
+  },
+  {
+    name: 'ent_reviews_list',
+    description: 'List review results stored under reviews/ for a project.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' } },
+      required: ['projectId'],
+    },
+    async execute(args) { return { reviews: await listReviews(args.projectId) } },
+  },
 ]
 
 export function apply(ctx) {
@@ -234,8 +275,16 @@ export function apply(ctx) {
         const parts = url.pathname.slice(API_PREFIX.length).split('/').filter(Boolean)
         const method = req.method ?? 'GET'
 
+        // 与 dsh-media-desk 相同：插件路由不会自动鉴权，必须自行检查 Host/Origin + 会话凭证。
+        const connection = ctx.get('connection')
+        const rejection = connection?.requestRejection?.({ headers: req.headers })
+        if (rejection) {
+          sendJson(res, rejection, { ok: false, error: 'unauthorized' })
+          return
+        }
+
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.3.0', scope: 'P2', time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.4.0', scope: 'P3', time: new Date().toISOString() })
           return
         }
 
@@ -288,6 +337,52 @@ export function apply(ctx) {
           if (body.kind === 'novel') { sendJson(res, 200, { ok: true, ...(await exportNovel(projectId)) }); return }
           if (body.kind === 'storyboard') { sendJson(res, 200, { ok: true, ...(await exportStoryboardCsv({ projectId, name: body.name })) }); return }
           throw Object.assign(new Error('kind must be novel or storyboard'), { status: 400 })
+        }
+
+        // ---- P3：章节编辑 / 候选稿详情 / 资产 / 图像生成 ----
+        if (parts.length === 4 && parts[0] === 'projects' && parts[2] === 'chapters') {
+          const projectId = parts[1]
+          const name = decodeURIComponent(parts[3])
+          if (method === 'GET') { sendJson(res, 200, { ok: true, ...(await readChapter({ projectId, name })) }); return }
+          if (method === 'PUT') {
+            const body = await readJsonBody(req)
+            sendJson(res, 200, { ok: true, ...(await saveChapter({ projectId, name, content: body.content })) })
+            return
+          }
+        }
+
+        if (parts.length === 4 && parts[0] === 'projects' && parts[2] === 'candidates' && method === 'GET') {
+          sendJson(res, 200, { ok: true, candidate: await readCandidate({ projectId: parts[1], candidateId: parts[3] }) })
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'assets' && method === 'GET') {
+          sendJson(res, 200, { ok: true, assets: await listAssets(parts[1]), provider: imageProviderStatus() })
+          return
+        }
+
+        if (parts.length === 4 && parts[0] === 'projects' && parts[2] === 'assets' && method === 'GET') {
+          const asset = await readAssetFile({ projectId: parts[1], file: decodeURIComponent(parts[3]) })
+          res.statusCode = 200
+          res.setHeader('content-type', asset.mime)
+          res.setHeader('cache-control', 'private, max-age=60')
+          res.end(asset.bytes)
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'images' && method === 'POST') {
+          const body = await readJsonBody(req)
+          sendJson(res, 200, {
+            ok: true,
+            asset: await generateImage({ projectId: parts[1], prompt: body.prompt, name: body.name, size: body.size }),
+            provider: imageProviderStatus(),
+          })
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'reviews' && method === 'GET') {
+          sendJson(res, 200, { ok: true, reviews: await listReviews(parts[1]) })
+          return
         }
 
         sendJson(res, 404, { ok: false, error: 'not-found', path: url.pathname })

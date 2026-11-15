@@ -10,6 +10,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import http from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -94,6 +95,58 @@ try {
   const overview = await projects.projectOverview(project.id)
   if (overview.chapters.length !== 1 || overview.storyboards.length !== 1) fail('overview counts')
   ok('project overview')
+
+  // 4) P3：章节编辑 / 审校 / 资产 / 图像生成（mock provider）
+  await projects.saveDoc({ projectId: project.id, kind: 'review', name: 'ch-001', content: { summary: '2 warnings', issues: [] } })
+  const reviews = await projects.listReviews(project.id)
+  if (reviews.length !== 1) fail('reviews list')
+  ok('review save/list')
+
+  const chapterRead = await projects.readChapter({ projectId: project.id, name: 'ch-001' })
+  if (!chapterRead.content.includes('修订稿')) fail('chapter read')
+  const savedChapter = await projects.saveChapter({ projectId: project.id, name: 'ch-001', content: '# 第一章\n\n手工编辑。' })
+  if (!savedChapter.historyFile) fail('chapter edit history')
+  const editedChapter = await projects.readChapter({ projectId: project.id, name: 'ch-001' })
+  if (!editedChapter.content.includes('手工编辑')) fail('chapter edit content')
+  ok('chapter edit + history')
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
+  const directAsset = await projects.saveAsset({ projectId: project.id, name: 'cover-001', bytes: png, mime: 'image/png', meta: { kind: 'image', prompt: 'direct', costUsd: 0.01 } })
+  const assets = await projects.listAssets(project.id)
+  if (assets.length !== 1) fail('assets list')
+  const assetFile = await projects.readAssetFile({ projectId: project.id, file: directAsset.file })
+  if (assetFile.mime !== 'image/png' || assetFile.bytes.length !== png.length) fail('asset file read')
+  ok('asset save/read')
+
+  const server = http.createServer((request, response) => {
+    request.resume()
+    request.on('end', () => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  process.env.ENT_IMAGE_BASE_URL = `http://127.0.0.1:${port}/v1`
+  process.env.ENT_IMAGE_API_KEY = 'test-key'
+  process.env.ENT_IMAGE_MODEL = 'mock-image'
+  process.env.ENT_IMAGE_COST_USD = '0.02'
+  process.env.ENT_IMAGE_BUDGET_USD = '1'
+  try {
+    const images = await import(pathToFileURL(path.join(bundle, 'lib', 'images.js')).href)
+    if (!images.imageProviderStatus().configured) fail('image provider status')
+    const generated = await images.generateImage({ projectId: project.id, prompt: 'mock prompt', name: 'cover-002' })
+    if (!generated.file.endsWith('.png')) fail('generated asset file')
+    const spent = await projects.budgetSpent(project.id)
+    if (spent < 0.02) fail('image cost ledger')
+    process.env.ENT_IMAGE_BUDGET_USD = '0.001'
+    let budgetRejected = false
+    try { await images.generateImage({ projectId: project.id, prompt: 'again', name: 'cover-003' }) } catch { budgetRejected = true }
+    if (!budgetRejected) fail('image budget not enforced')
+    ok('image generation (mock) + budget')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
 
   console.log('\nALL CHECKS PASSED')
 } finally {

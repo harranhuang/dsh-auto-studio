@@ -277,14 +277,15 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 - 私有 GitHub 仓库（`harranhuang/dsh-auto-studio`）；
 - **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过；
 - **P1 基础（2026-11-13）**：项目数据模型、4 个工具、3 页签工作台、`ent-studio` preset、3 个随包技能；
-- **P2 候选稿与导出（2026-11-13）**：12 个工具（项目/文档/候选稿/导出）、候选稿采纳 + 历史快照、小说 md 导出、分镜 CSV 导出、工作台小说/短剧页签可用；CI workflow（macOS + Windows）与 `scripts/check.mjs` 已就绪。
+- **P2 候选稿与导出（2026-11-13）**：12 个工具、候选稿采纳 + 历史快照、小说 md / 分镜 CSV 导出、工作台页签；
+- **P3 编辑·审阅·资产（2026-11-15）**：章节在线编辑（保存留 history）、候选稿 diff 对比、审校结果展示、资产库与图像生成工具（OpenAI 兼容 provider，成本/预算记账）、路由鉴权（connection.requestRejection）、15 个工具、CI 检查覆盖 P3。
 
-**未开始**：正文在线编辑/审校对比视图、图像/视频生成、preset 工具白名单、session 工作区作用域、Windows 真机验证。
+**未开始**：preset 工具白名单（entMode 隔离）、session/workspace 作用域、视频/配音生成、Windows 真机人工验收。
 
 **下一步**：
-1. **P3 编辑与审阅**：正文编辑器、候选稿 diff/对比、审校结果展示；
-2. **P3 生成接入**：图像（封面/角色参考图）+ 成本预估 + 后台任务；
-3. 在 Windows 上跑 GitHub Actions 之外的冒烟（办公室电脑 `git pull` 验证）。
+1. **P4 作用域与白名单**：`entMode` 隔离服务 + 按 preset 挂载工具；项目根接 session workspace；
+2. **P4 生成扩展**：视频/配音工具 + 任务队列/取消/重试；
+3. 办公室 Windows 真机 `git pull` 冒烟（按 docs/03 清单）。
 
 ---
 

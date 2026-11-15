@@ -89,14 +89,14 @@ async function readdirSafe(dir) {
   }
 }
 
-const PROJECT_DIRS = ['characters', 'world', 'outline', 'chapters', 'episodes', 'storyboard', 'candidates', 'history', 'reviews', 'exports']
+const PROJECT_DIRS = ['characters', 'world', 'outline', 'chapters', 'episodes', 'storyboard', 'candidates', 'history', 'reviews', 'assets', 'runs', 'exports']
 
 export async function createProject({ title, type }) {
   const safeTitle = assertTitle(title)
   const safeType = assertType(type)
   const id = `p-${randomBytes(4).toString('hex')}`
   const dir = projectDir(id)
-  for (const sub of PROJECT_DIRS) await mkdir(path.join(dir, sub), { recursive: true })
+  for (const sub of [...PROJECT_DIRS, 'assets/images']) await mkdir(path.join(dir, sub), { recursive: true })
   const now = new Date().toISOString()
   const project = { schemaVersion: 1, id, title: safeTitle, type: safeType, createdAt: now, updatedAt: now }
   await atomicWriteJson(path.join(dir, 'project.json'), project)
@@ -333,12 +333,128 @@ export async function exportNovel(projectId) {
   return { path: path.relative(projectDir(projectId), out), chapters: chapters.length }
 }
 
+/* ------------------------------------------------------------------ 章节编辑 / 审校 */
+
+export async function readChapter({ projectId, name }) {
+  const safeName = assertName(name, 'chapter')
+  const file = path.join(projectDir(projectId), 'chapters', `${safeName}.md`)
+  const content = await readFile(file, 'utf8')
+  return { projectId, name: safeName, format: 'markdown', content }
+}
+
+/** 用户在工作台直接编辑正文：覆盖前把旧版快照到 history/。 */
+export async function saveChapter({ projectId, name, content }) {
+  const safeName = assertName(name, 'chapter')
+  if (typeof content !== 'string' || content.trim().length === 0) throw new Error('content must be a non-empty markdown string')
+  const file = path.join(projectDir(projectId), 'chapters', `${safeName}.md`)
+  const exists = await stat(file).then(() => true).catch(() => false)
+  let historyFile = null
+  if (exists) {
+    historyFile = path.join(projectDir(projectId), 'history', `${safeName}-${Date.now()}.md`)
+    await mkdir(path.dirname(historyFile), { recursive: true })
+    await copyFile(file, historyFile)
+  }
+  await atomicWriteText(file, content)
+  const project = await touchProject(projectId)
+  return {
+    projectId,
+    name: safeName,
+    savedAt: project.updatedAt,
+    historyFile: historyFile ? path.relative(projectDir(projectId), historyFile) : null,
+  }
+}
+
+export async function listReviews(projectId) {
+  const dir = path.join(projectDir(projectId), 'reviews')
+  const entries = await readdirSafe(dir)
+  const reviews = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue
+    const name = entry.name.slice(0, -5)
+    let content = null
+    try { content = JSON.parse(await readFile(path.join(dir, entry.name), 'utf8')) } catch { /* malformed review */ }
+    const info = await stat(path.join(dir, entry.name))
+    reviews.push({ name, content, updatedAt: info.mtime.toISOString() })
+  }
+  reviews.sort((a, b) => a.name.localeCompare(b.name))
+  return reviews
+}
+
+/* ------------------------------------------------------------------ 资产 / 运行账本 */
+
+function registryPath(projectId) {
+  return path.join(projectDir(projectId), 'assets', 'registry.json')
+}
+
+export async function listAssets(projectId) {
+  const registry = await readJson(registryPath(projectId), { assets: [] })
+  return Array.isArray(registry?.assets) ? registry.assets : []
+}
+
+export async function saveAsset({ projectId, name, bytes, mime, meta }) {
+  const safeName = assertName(name, 'asset')
+  if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error('bytes must be a non-empty Buffer')
+  const dir = path.join(projectDir(projectId), 'assets', 'images')
+  await mkdir(dir, { recursive: true })
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png'
+  const file = `${safeName}.${ext}`
+  await writeFile(path.join(dir, file), bytes)
+  const registry = await readJson(registryPath(projectId), { assets: [] })
+  const assets = Array.isArray(registry?.assets) ? registry.assets : []
+  const entry = {
+    id: safeName,
+    file,
+    mime,
+    bytes: bytes.length,
+    createdAt: new Date().toISOString(),
+    ...meta,
+  }
+  const index = assets.findIndex(asset => asset.id === safeName)
+  if (index >= 0) assets[index] = entry
+  else assets.push(entry)
+  await atomicWriteJson(registryPath(projectId), { schemaVersion: 1, assets })
+  await touchProject(projectId)
+  return entry
+}
+
+export async function readAssetFile({ projectId, file }) {
+  const safeFile = path.basename(String(file ?? ''))
+  if (!FILE_NAME_RE.test(safeFile.replace(/\.(png|jpg|webp)$/i, '')) || !/\.(png|jpg|webp)$/i.test(safeFile)) {
+    throw new Error('invalid asset file')
+  }
+  const full = path.join(projectDir(projectId), 'assets', 'images', safeFile)
+  const bytes = await readFile(full)
+  const mime = safeFile.endsWith('.png') ? 'image/png' : safeFile.endsWith('.webp') ? 'image/webp' : 'image/jpeg'
+  return { file: safeFile, mime, bytes }
+}
+
+function runsPath(projectId) {
+  return path.join(projectDir(projectId), 'runs', 'tasks.json')
+}
+
+export async function appendRun(projectId, entry) {
+  const data = await readJson(runsPath(projectId), { runs: [] })
+  const runs = Array.isArray(data?.runs) ? data.runs : []
+  const record = { id: `run-${randomBytes(4).toString('hex')}`, createdAt: new Date().toISOString(), ...entry }
+  runs.push(record)
+  await atomicWriteJson(runsPath(projectId), { schemaVersion: 1, runs })
+  return record
+}
+
+export async function budgetSpent(projectId) {
+  const data = await readJson(runsPath(projectId), { runs: [] })
+  const runs = Array.isArray(data?.runs) ? data.runs : []
+  return runs.reduce((sum, run) => sum + (Number(run.costUsd) > 0 ? Number(run.costUsd) : 0), 0)
+}
+
 export async function projectOverview(projectId) {
   const project = await getProject(projectId)
-  const [chapters, candidates, storyboards] = await Promise.all([
+  const [chapters, candidates, storyboards, reviews, assets] = await Promise.all([
     listChapters(projectId),
     listCandidates({ projectId }),
     listStoryboards(projectId),
+    listReviews(projectId),
+    listAssets(projectId),
   ])
   return {
     project,
@@ -346,5 +462,7 @@ export async function projectOverview(projectId) {
     candidates,
     pendingCandidates: candidates.filter(candidate => candidate.status === 'pending').length,
     storyboards,
+    reviews,
+    assets,
   }
 }

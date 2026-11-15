@@ -12,7 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # macOS 由开发机本机 `node scripts/check.mjs` 覆盖；Windows 是交付验证目标。
+        # 不把 macos-latest 放进矩阵：私有仓库的 macOS runner 排队偶发被取消。
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

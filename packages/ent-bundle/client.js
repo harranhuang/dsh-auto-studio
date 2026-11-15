@@ -1,10 +1,10 @@
 /**
- * ent-bundle：Client 半（P2）。
+ * ent-bundle：Client 半（P3）。
  *
  * 侧栏入口 + 主面板工作台：
  *   - 项目总览：项目列表 / 新建 / 选择
- *   - 小说：章节、候选稿（预览 / 采纳 / 拒绝）、导出 md
- *   - 短剧·漫剧：分镜表列表、导出 CSV
+ *   - 小说：章节编辑器（保存留 history）、候选稿 diff / 采纳 / 拒绝、审校结果、资产
+ *   - 短剧·漫剧：分镜表列表、导出 CSV、资产（参考图）
  */
 window.__ModuleLoader__.load({
   id: '@dsh-auto-studio/ent-bundle',
@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
       accentSoft: 'var(--dsw-alias-bg-accent, rgba(36,123,191,.10))',
       danger: 'var(--dsw-alias-text-danger, #c0392b)',
       success: 'var(--dsw-alias-text-success, #1e8449)',
+      codeBg: 'rgba(127,127,127,.07)',
     }
 
     async function api(path, options) {
@@ -41,6 +42,8 @@ window.__ModuleLoader__.load({
       }
       return json
     }
+
+    /* ------------------------------------------------------------ 基础组件 */
 
     function EntIcon() {
       return h('svg', {
@@ -84,6 +87,57 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function Feedback(props) {
+      if (!props.message) return null
+      const color = props.error ? COLORS.danger : COLORS.muted
+      return h('div', { style: { fontSize: 12, color, marginBottom: 8 } }, props.message)
+    }
+
+    /* ------------------------------------------------------------ diff */
+
+    function lineDiff(oldText, newText) {
+      const a = String(oldText ?? '').split('\n')
+      const b = String(newText ?? '').split('\n')
+      if (a.length * b.length > 250000 || a.length > 1200 || b.length > 1200) {
+        return [{ type: 'del', text: `（旧稿 ${a.length} 行，差异过大，仅显示新稿）` }].concat(b.map(text => ({ type: 'add', text })))
+      }
+      const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0))
+      for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+          dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+        }
+      }
+      const out = []
+      let i = 0, j = 0
+      while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) { out.push({ type: 'same', text: a[i] }); i++; j++ }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ type: 'del', text: a[i] }); i++ }
+        else { out.push({ type: 'add', text: b[j] }); j++ }
+      }
+      while (i < a.length) { out.push({ type: 'del', text: a[i] }); i++ }
+      while (j < b.length) { out.push({ type: 'add', text: b[j] }); j++ }
+      return out
+    }
+
+    function DiffView(props) {
+      const lines = props.lines ?? []
+      return h('div', {
+        style: { marginTop: 8, border: '1px solid ' + COLORS.border, borderRadius: 6, overflow: 'auto', maxHeight: 260, background: COLORS.codeBg },
+      },
+        lines.map((line, index) => h('div', {
+          key: index,
+          style: {
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: 11.5, lineHeight: 1.6, padding: '0 10px', whiteSpace: 'pre-wrap',
+            background: line.type === 'add' ? 'rgba(46,160,67,.14)' : line.type === 'del' ? 'rgba(248,81,73,.14)' : 'transparent',
+            color: line.type === 'add' ? COLORS.success : line.type === 'del' ? COLORS.danger : COLORS.text,
+          },
+        }, (line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  ') + line.text))
+      )
+    }
+
+    /* ------------------------------------------------------------ 项目 */
+
     function useProjects() {
       const [state, setState] = React.useState({ status: 'loading', projects: [], error: null })
       const load = React.useCallback(async () => {
@@ -96,6 +150,30 @@ window.__ModuleLoader__.load({
       }, [])
       React.useEffect(() => { void load() }, [load])
       return [state, load]
+    }
+
+    function useOverview(projectId) {
+      const [state, setState] = React.useState({ status: 'loading', data: null, error: null })
+      const load = React.useCallback(async () => {
+        if (!projectId) return
+        try {
+          const data = await api(`/projects/${projectId}/overview`)
+          setState({ status: 'ready', data, error: null })
+        } catch (error) {
+          setState({ status: 'error', data: null, error: String(error?.message ?? error) })
+        }
+      }, [projectId])
+      React.useEffect(() => { void load() }, [load])
+      return [state, load]
+    }
+
+    function ProjectHeader(props) {
+      const { project } = props
+      return h(Card, null,
+        h('div', { style: { fontSize: 14, fontWeight: 600, marginBottom: 4 } }, project.title),
+        h('div', { style: { fontSize: 12, color: COLORS.muted } },
+          `${TYPE_LABEL[project.type] ?? project.type} · ${project.id} · 更新于 ${String(project.updatedAt).replace('T', ' ').slice(0, 19)}`)
+      )
     }
 
     function ProjectOverview(props) {
@@ -144,10 +222,7 @@ window.__ModuleLoader__.load({
           message ? h('div', { style: { marginTop: 8, fontSize: 12, color: COLORS.muted } }, message) : null
         ),
         h('div', null,
-          h(SectionTitle, {
-            title: '全部项目',
-            actions: h(Muted, null, state.status === 'loading' ? '加载中…' : `${state.projects.length} 个`),
-          }),
+          h(SectionTitle, { title: '全部项目', actions: h(Muted, null, state.status === 'loading' ? '加载中…' : `${state.projects.length} 个`) }),
           state.status === 'error'
             ? h('div', { style: { fontSize: 12, color: COLORS.danger } }, '加载失败：' + state.error)
             : state.projects.length === 0
@@ -171,41 +246,117 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function useOverview(projectId) {
-      const [state, setState] = React.useState({ status: 'loading', data: null, error: null })
-      const load = React.useCallback(async () => {
-        if (!projectId) return
-        try {
-          const data = await api(`/projects/${projectId}/overview`)
-          setState({ status: 'ready', data, error: null })
-        } catch (error) {
-          setState({ status: 'error', data: null, error: String(error?.message ?? error) })
-        }
-      }, [projectId])
-      React.useEffect(() => { void load() }, [load])
-      return [state, load]
-    }
+    /* ------------------------------------------------------------ 资产 */
 
-    function ProjectHeader(props) {
-      const { project } = props
+    function AssetsPanel(props) {
+      const { project, onChanged } = props
+      const [state, setState] = React.useState({ assets: [], provider: null, loading: true })
+      const [prompt, setPrompt] = React.useState('')
+      const [name, setName] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState(null)
+
+      const load = React.useCallback(async () => {
+        try {
+          const json = await api(`/projects/${project.id}/assets`)
+          setState({ assets: json.assets ?? [], provider: json.provider ?? null, loading: false })
+        } catch (error) {
+          setState({ assets: [], provider: null, loading: false })
+          setMessage('资产加载失败：' + String(error?.message ?? error))
+        }
+      }, [project.id])
+      React.useEffect(() => { void load() }, [load])
+
+      async function generate() {
+        if (!prompt.trim() || busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const assetName = (name.trim() || ('img-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
+          const json = await api(`/projects/${project.id}/images`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ prompt: prompt.trim(), name: assetName }),
+          })
+          setMessage(`已生成：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
+          setPrompt(''); setName('')
+          await load()
+          if (onChanged) await onChanged()
+        } catch (error) {
+          setMessage('生成失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
+      const provider = state.provider
       return h(Card, null,
-        h('div', { style: { fontSize: 14, fontWeight: 600, marginBottom: 4 } }, project.title),
-        h('div', { style: { fontSize: 12, color: COLORS.muted } },
-          `${TYPE_LABEL[project.type] ?? project.type} · ${project.id} · 更新于 ${String(project.updatedAt).replace('T', ' ').slice(0, 19)}`)
+        h(SectionTitle, { title: '资产 / 参考图' }),
+        h(Feedback, { message }),
+        provider && !provider.configured
+          ? h(Muted, null, '未配置图像供应商。设置环境变量 ENT_IMAGE_BASE_URL / ENT_IMAGE_API_KEY 后重启实例；Agent 也可调用 ent_image_generate。')
+          : h(Muted, null, `图像供应商：${provider?.model ?? '?'}，单张约 $${provider?.costUsd ?? '?'}，项目预算 $${provider?.budgetUsd ?? '?'}。`),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, marginBottom: 10 } },
+          h('input', {
+            value: prompt, onChange: event => setPrompt(event.target.value), placeholder: '画面提示词（如：雨夜霓虹街道，女主撑伞，电影感）',
+            style: { flex: '1 1 380px', fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+          }),
+          h('input', {
+            value: name, onChange: event => setName(event.target.value), placeholder: '资产名（可选，如 cover-001）',
+            style: { width: 200, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
+          }),
+          h(Button, { primary: true, disabled: busy || !prompt.trim() || !provider?.configured, onClick: generate }, busy ? '生成中…' : '生成图像')
+        ),
+        state.assets.length === 0
+          ? h(Muted, null, '还没有图片资产。')
+          : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 } },
+              state.assets.map(asset => h('div', { key: asset.id, style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 8 } },
+                h('img', {
+                  src: `/api/ent-studio/projects/${project.id}/assets/${asset.file}`,
+                  alt: asset.prompt ?? asset.id,
+                  style: { width: '100%', height: 110, objectFit: 'cover', borderRadius: 6, display: 'block', background: COLORS.codeBg },
+                }),
+                h('div', { style: { fontSize: 11, marginTop: 6, fontWeight: 600 } }, asset.id),
+                h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 2, maxHeight: 30, overflow: 'hidden' } }, asset.prompt ?? ''),
+                h('div', { style: { fontSize: 10.5, color: COLORS.muted } }, `${asset.model ?? ''} · $${asset.costUsd ?? 0}`)
+              ))
+            )
       )
     }
 
-    function EmptyProject() {
-      return h(Muted, null, '先在「项目总览」选择一个项目（或新建一个）。')
-    }
+    /* ------------------------------------------------------------ 小说 */
 
     function NovelWorkbench(props) {
       const { project } = props
       const [state, reload] = useOverview(project?.id)
       const [message, setMessage] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [selectedChapter, setSelectedChapter] = React.useState(null)
+      const [chapterDraft, setChapterDraft] = React.useState('')
+      const [diffs, setDiffs] = React.useState({})
 
-      if (!project) return h(EmptyProject)
+      if (!project) return h(Muted, null, '先在「项目总览」选择一个项目（或新建一个）。')
+
+      async function openChapter(name) {
+        setSelectedChapter(name); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/chapters/${encodeURIComponent(name)}`)
+          setChapterDraft(json.content ?? '')
+        } catch (error) {
+          setMessage('章节读取失败：' + String(error?.message ?? error))
+        }
+      }
+
+      async function saveChapter() {
+        if (!selectedChapter || busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/chapters/${encodeURIComponent(selectedChapter)}`, {
+            method: 'PUT', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ content: chapterDraft }),
+          })
+          setMessage(json.historyFile ? `已保存，旧版已存入 ${json.historyFile}` : '已保存')
+          await reload()
+        } catch (error) {
+          setMessage('保存失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
 
       async function act(kind, candidateId) {
         if (busy) return
@@ -213,6 +364,16 @@ window.__ModuleLoader__.load({
         try {
           if (kind === 'accept') await api(`/projects/${project.id}/candidates/${candidateId}/accept`, { method: 'POST' })
           if (kind === 'reject') await api(`/projects/${project.id}/candidates/${candidateId}/reject`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: '工作台手动拒绝' }) })
+          if (kind === 'diff') {
+            const json = await api(`/projects/${project.id}/candidates/${candidateId}`)
+            let base = ''
+            try {
+              const chapter = await api(`/projects/${project.id}/chapters/${encodeURIComponent(json.chapter)}`)
+              base = chapter.content ?? ''
+            } catch { /* 章节不存在：全部视为新增 */ }
+            setDiffs(prev => ({ ...prev, [candidateId]: lineDiff(base, json.content ?? '') }))
+            return
+          }
           await reload()
           setMessage(kind === 'accept' ? '已采纳并写入正式正文' : '已拒绝该候选稿')
         } catch (error) {
@@ -235,48 +396,80 @@ window.__ModuleLoader__.load({
       const pending = (data?.candidates ?? []).filter(candidate => candidate.status === 'pending')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
         h(ProjectHeader, { project }),
-        message ? h('div', { style: { fontSize: 12, color: COLORS.muted } }, message) : null,
+        h(Feedback, { message }),
         h(Card, null,
           h(SectionTitle, { title: '章节', actions: h(Button, { onClick: exportNovel, disabled: busy || (data?.chapters ?? []).length === 0 }, '导出小说 md') }),
           (data?.chapters ?? []).length === 0
             ? h(Muted, null, '还没有正式章节。让 Agent 用 ent_chapter_candidate_save 产出候选稿，采纳后才会出现在这里。')
-            : h('ul', { style: { margin: 0, paddingLeft: 18, fontSize: 13, lineHeight: 1.9 } },
-                data.chapters.map(chapter => h('li', { key: chapter.name }, `${chapter.name} · ${chapter.bytes} 字节`))
+            : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 } },
+                data.chapters.map(chapter => h('button', {
+                  key: chapter.name, onClick: () => openChapter(chapter.name),
+                  style: {
+                    fontSize: 12, padding: '3px 10px', borderRadius: 999, cursor: 'pointer',
+                    border: '1px solid ' + (selectedChapter === chapter.name ? COLORS.accent : COLORS.border),
+                    background: selectedChapter === chapter.name ? COLORS.accentSoft : 'transparent',
+                    color: COLORS.text,
+                  },
+                }, chapter.name))
               )
         ),
+        selectedChapter
+          ? h(Card, null,
+              h(SectionTitle, { title: `编辑：${selectedChapter}`, actions: h(Button, { primary: true, disabled: busy, onClick: saveChapter }, busy ? '保存中…' : '保存') }),
+              h('textarea', {
+                value: chapterDraft, onChange: event => setChapterDraft(event.target.value),
+                style: {
+                  width: '100%', minHeight: 240, fontSize: 13, lineHeight: 1.7, padding: 12, borderRadius: 8,
+                  border: '1px solid ' + COLORS.border, background: COLORS.codeBg, color: COLORS.text,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', resize: 'vertical',
+                },
+              })
+            )
+          : null,
         h(Card, null,
           h(SectionTitle, { title: `待采纳候选稿（${pending.length}）` }),
           pending.length === 0
             ? h(Muted, null, '没有待处理候选稿。在会话里让 Agent 生成候选稿（不会直接覆盖正文）。')
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
                 pending.map(candidate => h('div', {
-                  key: candidate.id,
-                  style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 12 },
+                  key: candidate.id, style: { border: '1px solid ' + COLORS.border, borderRadius: 8, padding: 12 },
                 },
                   h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'baseline' } },
                     h('div', { style: { fontSize: 13, fontWeight: 600 } }, `${candidate.chapter} · ${candidate.id}`),
                     h('div', { style: { display: 'flex', gap: 8 } },
+                      h(Button, { onClick: () => act('diff', candidate.id), disabled: busy }, diffs[candidate.id] ? '收起 diff' : '对比 diff'),
                       h(Button, { primary: true, disabled: busy, onClick: () => act('accept', candidate.id) }, '采纳'),
                       h(Button, { danger: true, disabled: busy, onClick: () => act('reject', candidate.id) }, '拒绝')
                     )
                   ),
                   candidate.note ? h('div', { style: { fontSize: 12, color: COLORS.muted, marginTop: 4 } }, candidate.note) : null,
-                  h('pre', {
-                    style: { margin: '8px 0 0', fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', background: 'rgba(127,127,127,.06)', padding: 10, borderRadius: 6 },
-                  }, candidate.preview + (candidate.preview.length >= 240 ? '…' : ''))
+                  diffs[candidate.id] ? h(DiffView, { lines: diffs[candidate.id] }) : null
                 ))
               )
         ),
-        h(Muted, null, '审校/导出下一步：Agent 可调用 ent_doc_save kind=review 写审校结果；导出只从正式章节生成。')
+        (data?.reviews ?? []).length > 0
+          ? h(Card, null,
+              h(SectionTitle, { title: '审校结果' }),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                data.reviews.map(review => h('div', { key: review.name, style: { fontSize: 12, color: COLORS.muted } },
+                  `${review.name} · ${review.updatedAt.replace('T', ' ').slice(0, 19)} · ` +
+                  (review.content && review.content.summary ? String(review.content.summary).slice(0, 160) : '已记录')
+                ))
+              )
+            )
+          : null,
+        h(AssetsPanel, { project, onChanged: reload })
       )
     }
+
+    /* ------------------------------------------------------------ 短剧 */
 
     function DramaWorkbench(props) {
       const { project } = props
       const [state, reload] = useOverview(project?.id)
       const [message, setMessage] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
-      if (!project) return h(EmptyProject)
+      if (!project) return h(Muted, null, '先在「项目总览」选择一个项目（或新建一个）。')
 
       async function exportCsv(name) {
         if (busy) return
@@ -292,7 +485,7 @@ window.__ModuleLoader__.load({
       const storyboards = state.data?.storyboards ?? []
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
         h(ProjectHeader, { project }),
-        message ? h('div', { style: { fontSize: 12, color: COLORS.muted } }, message) : null,
+        h(Feedback, { message }),
         h(Card, null,
           h(SectionTitle, { title: '分镜表' }),
           storyboards.length === 0
@@ -310,9 +503,12 @@ window.__ModuleLoader__.load({
                 ))
               )
         ),
-        h(Muted, null, '分镜字段：shot / durationSec / shotSize / camera / location / characters / action / dialogue / light / ambient / prompt / continuity。')
+        h(Muted, null, '分镜字段：shot / durationSec / shotSize / camera / location / characters / action / dialogue / light / ambient / prompt / continuity。'),
+        h(AssetsPanel, { project, onChanged: reload })
       )
     }
+
+    /* ------------------------------------------------------------ 页面 */
 
     function Page() {
       const [state, reload] = useProjects()
@@ -334,7 +530,7 @@ window.__ModuleLoader__.load({
       },
         h('div', { style: { marginBottom: 16 } },
           h('h1', { style: { fontSize: 22, margin: '0 0 4px', fontWeight: 600 } }, '文娱工作台 · Ent Studio'),
-          h('div', { style: { fontSize: 12, color: COLORS.muted } }, '小说 / 短剧 / 漫剧的全链条生产工作台（P2：候选稿与导出）')
+          h('div', { style: { fontSize: 12, color: COLORS.muted } }, '小说 / 短剧 / 漫剧的全链条生产工作台（P3：编辑、diff、审阅、资产）')
         ),
         h('div', { style: { display: 'flex', gap: 6, borderBottom: '1px solid ' + COLORS.border, marginBottom: 16 } },
           tabs.map(item => h('button', {

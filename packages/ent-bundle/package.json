@@ -1,9 +1,9 @@
 {
   "name": "@dsh-auto-studio/ent-bundle",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）— P2：候选稿 + 审阅 + 导出",
+  "description": "文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）— P3：编辑、diff、审阅、资产与图像生成",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
