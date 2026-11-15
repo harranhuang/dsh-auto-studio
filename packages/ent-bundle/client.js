@@ -251,6 +251,7 @@ window.__ModuleLoader__.load({
     function AssetsPanel(props) {
       const { project, onChanged } = props
       const [state, setState] = React.useState({ assets: [], provider: null, ttsProvider: null, loading: true })
+      const [tasks, setTasks] = React.useState([])
       const [prompt, setPrompt] = React.useState('')
       const [imageName, setImageName] = React.useState('')
       const [speechText, setSpeechText] = React.useState('')
@@ -258,6 +259,7 @@ window.__ModuleLoader__.load({
       const [voice, setVoice] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [message, setMessage] = React.useState(null)
+      const seenSucceeded = React.useRef(new Set())
 
       const load = React.useCallback(async () => {
         try {
@@ -268,57 +270,108 @@ window.__ModuleLoader__.load({
           setMessage('资产加载失败：' + String(error?.message ?? error))
         }
       }, [project.id])
-      React.useEffect(() => { void load() }, [load])
+
+      const loadTasks = React.useCallback(async () => {
+        try {
+          const json = await api(`/projects/${project.id}/tasks`)
+          setTasks(json.tasks ?? [])
+        } catch { /* 任务接口失败不阻塞资产 */ }
+      }, [project.id])
+
+      React.useEffect(() => { void load(); void loadTasks() }, [load, loadTasks])
+      React.useEffect(() => {
+        const timer = setInterval(() => { void loadTasks() }, 2000)
+        return () => clearInterval(timer)
+      }, [loadTasks])
+      React.useEffect(() => {
+        const fresh = tasks.filter(task => task.status === 'succeeded' && !seenSucceeded.current.has(task.id))
+        if (fresh.length === 0) return
+        for (const task of fresh) seenSucceeded.current.add(task.id)
+        void load()
+        if (onChanged) void onChanged()
+      }, [tasks, load, onChanged])
+
+      async function startTask(body) {
+        if (busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/tasks`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+          setMessage(`已加入任务队列：${json.task.id}（${json.task.status}）`)
+          await loadTasks()
+        } catch (error) {
+          setMessage('任务创建失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
 
       async function generateImage() {
         if (!prompt.trim() || busy) return
-        setBusy(true); setMessage(null)
-        try {
-          const assetName = (imageName.trim() || ('img-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
-          const json = await api(`/projects/${project.id}/images`, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ prompt: prompt.trim(), name: assetName }),
-          })
-          setMessage(`已生成图像：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
-          setPrompt(''); setImageName('')
-          await load()
-          if (onChanged) await onChanged()
-        } catch (error) {
-          setMessage('图像生成失败：' + String(error?.message ?? error))
-        } finally { setBusy(false) }
+        const assetName = (imageName.trim() || ('img-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
+        await startTask({ kind: 'image', prompt: prompt.trim(), name: assetName })
+        setPrompt(''); setImageName('')
       }
 
       async function generateSpeech() {
         if (!speechText.trim() || busy) return
-        setBusy(true); setMessage(null)
+        const assetName = (speechName.trim() || ('vo-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
+        await startTask({ kind: 'tts', text: speechText.trim(), name: assetName, voice: voice.trim() || undefined })
+        setSpeechText(''); setSpeechName(''); setVoice('')
+      }
+
+      async function taskAction(task, action) {
         try {
-          const assetName = (speechName.trim() || ('vo-' + Date.now().toString(36))).toLowerCase().replace(/[^a-z0-9._-]/g, '-')
-          const json = await api(`/projects/${project.id}/audio`, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ text: speechText.trim(), name: assetName, voice: voice.trim() || undefined }),
-          })
-          setMessage(`已生成配音：${json.asset.file}（约 $${json.asset.costUsd ?? '?'}）`)
-          setSpeechText(''); setSpeechName(''); setVoice('')
-          await load()
-          if (onChanged) await onChanged()
+          await api(`/projects/${project.id}/tasks/${task.id}/${action}`, { method: 'POST' })
+          await loadTasks()
         } catch (error) {
-          setMessage('配音生成失败：' + String(error?.message ?? error))
-        } finally { setBusy(false) }
+          setMessage('任务操作失败：' + String(error?.message ?? error))
+        }
       }
 
       const provider = state.provider
       const ttsProvider = state.ttsProvider
       const images = state.assets.filter(asset => String(asset.mime ?? '').startsWith('image/') || asset.kind === 'image')
       const audios = state.assets.filter(asset => String(asset.mime ?? '').startsWith('audio/') || asset.kind === 'audio')
+      const activeTasks = tasks.filter(task => task.status === 'queued' || task.status === 'running')
+      const recentTasks = tasks.slice(0, 8)
       const inputStyle = { flex: '1 1 320px', fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text }
+      const statusColor = status => status === 'succeeded' ? COLORS.success : status === 'failed' ? COLORS.danger : status === 'cancelled' ? COLORS.muted : COLORS.accent
 
       return h(Card, null,
-        h(SectionTitle, { title: '资产 / 参考图 / 配音' }),
+        h(SectionTitle, { title: '资产 / 生成任务' }),
         h(Feedback, { message }),
+
+        recentTasks.length > 0
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 } },
+              recentTasks.map(task => h('div', {
+                key: task.id,
+                style: { display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center', border: '1px solid ' + COLORS.border, borderRadius: 8, padding: '8px 10px' },
+              },
+                h('div', null,
+                  h('div', { style: { fontSize: 12, fontWeight: 600 } },
+                    `${task.kind === 'image' ? '图像' : '配音'} · ${task.params?.name ?? ''} `,
+                    h('span', { style: { color: statusColor(task.status) } }, task.status)
+                  ),
+                  h('div', { style: { fontSize: 11, color: COLORS.muted } },
+                    task.error ? String(task.error).slice(0, 160) : (task.file ? `已产出 ${task.file}${task.costUsd != null ? ' · $' + task.costUsd : ''}` : task.id))
+                ),
+                h('div', { style: { display: 'flex', gap: 6 } },
+                  (task.status === 'queued' || task.status === 'running')
+                    ? h(Button, { danger: true, onClick: () => taskAction(task, 'cancel') }, '取消')
+                    : null,
+                  (task.status === 'failed' || task.status === 'cancelled')
+                    ? h(Button, { onClick: () => taskAction(task, 'retry') }, '重试')
+                    : null
+                )
+              ))
+            )
+          : null,
+        activeTasks.length > 0 ? h(Muted, null, `进行中：${activeTasks.length} 个任务；完成后资产会自动刷新。`) : null,
 
         h('div', { style: { fontSize: 12, fontWeight: 600, margin: '4px 0 6px' } }, '图像'),
         provider && !provider.configured
-          ? h(Muted, null, '未配置图像供应商。设置 ENT_IMAGE_BASE_URL / ENT_IMAGE_API_KEY 后重启实例；Agent 也可调用 ent_image_generate。')
+          ? h(Muted, null, '未配置图像供应商。设置 ENT_IMAGE_BASE_URL / ENT_IMAGE_API_KEY 后重启实例；Agent 也可调用 ent_task_start。')
           : h(Muted, null, `图像供应商：${provider?.model ?? '?'}，单张约 $${provider?.costUsd ?? '?'}，项目预算 $${provider?.budgetUsd ?? '?'}。`),
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, marginBottom: 10 } },
           h('input', {
@@ -329,7 +382,7 @@ window.__ModuleLoader__.load({
             value: imageName, onChange: event => setImageName(event.target.value), placeholder: '资产名（可选，如 cover-001）',
             style: { width: 190, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
           }),
-          h(Button, { primary: true, disabled: busy || !prompt.trim() || !provider?.configured, onClick: generateImage }, busy ? '生成中…' : '生成图像')
+          h(Button, { primary: true, disabled: busy || !prompt.trim() || !provider?.configured, onClick: generateImage }, busy ? '提交中…' : '生成图像')
         ),
         images.length === 0
           ? h(Muted, null, '还没有图片资产。')
@@ -365,7 +418,7 @@ window.__ModuleLoader__.load({
             value: speechName, onChange: event => setSpeechName(event.target.value), placeholder: '资产名（可选，如 vo-ep001-001）',
             style: { width: 190, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
           }),
-          h(Button, { primary: true, disabled: busy || !speechText.trim() || !ttsProvider?.configured, onClick: generateSpeech }, busy ? '生成中…' : '生成配音')
+          h(Button, { primary: true, disabled: busy || !speechText.trim() || !ttsProvider?.configured, onClick: generateSpeech }, busy ? '提交中…' : '生成配音')
         ),
         audios.length === 0
           ? h(Muted, null, '还没有配音资产。')

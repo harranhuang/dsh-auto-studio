@@ -32,6 +32,13 @@ import {
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
+import {
+  cancelGenerationTask,
+  getGenerationTask,
+  listGenerationTasks,
+  retryGenerationTask,
+  startGenerationTask,
+} from './lib/tasks.js'
 
 export const name = 'ent-bundle'
 
@@ -97,7 +104,7 @@ export function apply(ctx) {
         }
 
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.6.0', scope: 'P5', root: projectsRoot(), time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.7.0', scope: 'P6', root: projectsRoot(), time: new Date().toISOString() })
           return
         }
 
@@ -200,6 +207,35 @@ export function apply(ctx) {
             asset: await generateSpeech({ projectId: parts[1], text: body.text, name: body.name, voice: body.voice }),
             ttsProvider: ttsProviderStatus(),
           })
+          return
+        }
+
+        // ---- P6：生成任务队列 ----
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'tasks') {
+          if (method === 'GET') {
+            sendJson(res, 200, { ok: true, tasks: await listGenerationTasks(parts[1], { status: url.searchParams.get('status') ?? undefined }) })
+            return
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody(req)
+            const params = body.params ?? { name: body.name, prompt: body.prompt, text: body.text, voice: body.voice, size: body.size }
+            sendJson(res, 202, { ok: true, task: await startGenerationTask({ projectId: parts[1], kind: body.kind, params }) })
+            return
+          }
+        }
+
+        if (parts.length === 4 && parts[0] === 'projects' && parts[2] === 'tasks' && method === 'GET') {
+          sendJson(res, 200, { ok: true, task: await getGenerationTask(parts[1], parts[3]) })
+          return
+        }
+
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'tasks' && parts[4] === 'cancel' && method === 'POST') {
+          sendJson(res, 200, { ok: true, task: await cancelGenerationTask(parts[1], parts[3]) })
+          return
+        }
+
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'tasks' && parts[4] === 'retry' && method === 'POST') {
+          sendJson(res, 200, { ok: true, task: await retryGenerationTask(parts[1], parts[3]) })
           return
         }
 

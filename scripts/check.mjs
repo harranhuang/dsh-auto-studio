@@ -28,8 +28,18 @@ function ok(message) {
   console.log('ok:', message)
 }
 
+async function waitFor(fn, timeoutMs = 10_000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const value = await fn()
+    if (value) return value
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
+  fail('waitFor timed out')
+}
+
 // 1) 语法
-for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js']) {
+for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js', 'lib/tasks.js']) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
   ok(`${file} syntax`)
@@ -131,13 +141,19 @@ try {
     const chunks = []
     request.on('data', chunk => chunks.push(chunk))
     request.on('end', () => {
-      if (request.url && request.url.includes('/audio/speech')) {
-        response.writeHead(200, { 'content-type': 'audio/mpeg' })
-        response.end(Buffer.from('49443304000000000000', 'hex'))
-        return
+      const body = Buffer.concat(chunks).toString('utf8')
+      const respond = () => {
+        if (response.writableEnded || response.destroyed) return
+        if (request.url && request.url.includes('/audio/speech')) {
+          response.writeHead(200, { 'content-type': 'audio/mpeg' })
+          response.end(Buffer.from('49443304000000000000', 'hex'))
+          return
+        }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
       }
-      response.writeHead(200, { 'content-type': 'application/json' })
-      response.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
+      if (body.includes('slow')) setTimeout(respond, 800)
+      else respond()
     })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -177,6 +193,44 @@ try {
     try { await audio.generateSpeech({ projectId: project.id, text: 'again', name: 'vo-002' }) } catch { ttsBudgetRejected = true }
     if (!ttsBudgetRejected) fail('tts budget not enforced')
     ok('tts generation (mock) + budget')
+
+    // 5) P6：后台任务队列（成功 / 取消 / 重试）
+    process.env.ENT_TASK_CONCURRENCY = '1'
+    process.env.ENT_IMAGE_BUDGET_USD = '10'
+    process.env.ENT_TTS_BUDGET_USD = '10'
+    const tasks = await import(pathToFileURL(path.join(bundle, 'lib', 'tasks.js')).href)
+
+    const imageTask = await tasks.startGenerationTask({ projectId: project.id, kind: 'image', params: { name: 'task-img-001', prompt: 'fast image' } })
+    if (!imageTask.id.startsWith('task-')) fail('task id')
+    const imageDone = await waitFor(async () => {
+      const task = await tasks.getGenerationTask(project.id, imageTask.id)
+      return task.status === 'succeeded' ? task : null
+    })
+    if (!imageDone.file) fail('image task asset')
+    ok('image task succeeded')
+
+    const ttsTask = await tasks.startGenerationTask({ projectId: project.id, kind: 'tts', params: { name: 'task-vo-001', text: '你好，世界。' } })
+    const ttsDone = await waitFor(async () => {
+      const task = await tasks.getGenerationTask(project.id, ttsTask.id)
+      return task.status === 'succeeded' ? task : null
+    })
+    if (!ttsDone.file.endsWith('.mp3')) fail('tts task asset')
+    ok('tts task succeeded')
+
+    const slowTask = await tasks.startGenerationTask({ projectId: project.id, kind: 'image', params: { name: 'task-slow-001', prompt: 'slow image' } })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    const cancelled = await tasks.cancelGenerationTask(project.id, slowTask.id)
+    if (cancelled.status !== 'cancelled') fail('task cancel status')
+    ok('task cancelled')
+
+    const retried = await tasks.retryGenerationTask(project.id, slowTask.id)
+    if (retried.id === slowTask.id) fail('retry created new task')
+    await tasks.cancelGenerationTask(project.id, retried.id)
+    ok('task retried (new task)')
+
+    const listed = await tasks.listGenerationTasks(project.id)
+    if (listed.length < 3) fail('task list')
+    ok('task list')
   } finally {
     await new Promise(resolve => server.close(resolve))
   }

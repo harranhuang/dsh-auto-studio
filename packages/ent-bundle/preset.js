@@ -28,6 +28,13 @@ import {
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
+import {
+  cancelGenerationTask,
+  getGenerationTask,
+  listGenerationTasks,
+  retryGenerationTask,
+  startGenerationTask,
+} from './lib/tasks.js'
 
 export const name = 'ent-tools'
 
@@ -241,6 +248,70 @@ const TOOL_DEFS = [
       properties: {},
     },
     async execute() { return ttsProviderStatus() },
+  },
+  {
+    name: 'ent_task_start',
+    description: 'Queue a background image or TTS generation task (survives as a task record; poll with ent_task_get/list).',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        kind: { type: 'string', enum: ['image', 'tts'] },
+        name: { type: 'string', description: 'Asset id / file stem.' },
+        prompt: { type: 'string', description: 'Image prompt (kind=image).' },
+        text: { type: 'string', description: 'Voice-over text (kind=tts).' },
+        voice: { type: 'string', description: 'Optional TTS voice id.' },
+        size: { type: 'string', description: 'Optional image size.' },
+      },
+      required: ['projectId', 'kind', 'name'],
+    },
+    async execute(args) {
+      const params = { name: args.name, prompt: args.prompt, text: args.text, voice: args.voice, size: args.size }
+      return startGenerationTask({ projectId: args.projectId, kind: args.kind, params })
+    },
+  },
+  {
+    name: 'ent_task_list',
+    description: 'List generation tasks of a project, optionally filtered by status.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] },
+      },
+      required: ['projectId'],
+    },
+    async execute(args) { return { tasks: await listGenerationTasks(args.projectId, { status: args.status }) } },
+  },
+  {
+    name: 'ent_task_get',
+    description: 'Read one generation task by id.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
+      required: ['projectId', 'taskId'],
+    },
+    async execute(args) { return getGenerationTask(args.projectId, args.taskId) },
+  },
+  {
+    name: 'ent_task_cancel',
+    description: 'Cancel a queued or running generation task.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
+      required: ['projectId', 'taskId'],
+    },
+    async execute(args) { return cancelGenerationTask(args.projectId, args.taskId) },
+  },
+  {
+    name: 'ent_task_retry',
+    description: 'Retry a failed or cancelled generation task with the same parameters (creates a new task).',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
+      required: ['projectId', 'taskId'],
+    },
+    async execute(args) { return retryGenerationTask(args.projectId, args.taskId) },
   },
 ]
 

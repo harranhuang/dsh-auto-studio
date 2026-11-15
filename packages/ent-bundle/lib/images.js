@@ -46,19 +46,19 @@ function detectMime(bytes) {
   return 'image/png'
 }
 
-async function bytesFromResponse(payload) {
+async function bytesFromResponse(payload, signal) {
   const first = payload?.data?.[0]
   if (!first) throw new Error('image provider returned no data')
   if (typeof first.b64_json === 'string') return Buffer.from(first.b64_json, 'base64')
   if (typeof first.url === 'string') {
-    const response = await fetch(first.url, { signal: AbortSignal.timeout(120_000) })
+    const response = await fetch(first.url, { signal: signal ?? AbortSignal.timeout(120_000) })
     if (!response.ok) throw new Error(`failed to download generated image: HTTP ${response.status}`)
     return Buffer.from(await response.arrayBuffer())
   }
   throw new Error('image provider returned neither b64_json nor url')
 }
 
-export async function generateImage({ projectId, prompt, name, size }) {
+export async function generateImage({ projectId, prompt, name, size, signal }) {
   if (typeof prompt !== 'string' || prompt.trim().length === 0) throw new Error('prompt must be a non-empty string')
   if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) {
     throw new Error('name must match [a-z0-9][a-z0-9._-]{0,63} (used as asset id/file stem)')
@@ -88,14 +88,14 @@ export async function generateImage({ projectId, prompt, name, size }) {
         n: 1,
         response_format: 'b64_json',
       }),
-      signal: AbortSignal.timeout(120_000),
+      signal: signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000),
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
       throw new Error(`image provider HTTP ${response.status}: ${text.slice(0, 300)}`)
     }
     const payload = await response.json()
-    bytes = await bytesFromResponse(payload)
+    bytes = await bytesFromResponse(payload, signal)
     if (!bytes || bytes.length === 0) throw new Error('image provider returned empty bytes')
   } catch (error) {
     await appendRun(projectId, {

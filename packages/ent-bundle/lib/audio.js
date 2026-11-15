@@ -46,7 +46,7 @@ export function ttsProviderStatus() {
   }
 }
 
-export async function generateSpeech({ projectId, text, name, voice }) {
+export async function generateSpeech({ projectId, text, name, voice, signal }) {
   if (typeof text !== 'string' || text.trim().length === 0) throw new Error('text must be a non-empty string')
   if (text.length > 5000) throw new Error('text is too long for one TTS call (max 5000 characters)')
   if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name)) {
@@ -77,7 +77,7 @@ export async function generateSpeech({ projectId, text, name, voice }) {
         input: text,
         response_format: cfg.format,
       }),
-      signal: AbortSignal.timeout(120_000),
+      signal: signal ? AbortSignal.any([AbortSignal.timeout(120_000), signal]) : AbortSignal.timeout(120_000),
     })
     if (!response.ok) {
       const detail = await response.text().catch(() => '')
