@@ -57,8 +57,8 @@
 
 ### 3.3 MVP（第一版，10–12 周）
 
-- 3 个页面：项目总览 / 小说工作台 / 短剧工作台；
-- 8–10 个工具：项目、文档、章纲、草稿、候选采纳、分镜、导出、一致性检查；
+- 3 个页面：项目总览 / 小说工作台 / 短剧工作台（实际为同一工作台的 3 个页签，见 §12.1）；
+- 8–10 个工具：项目、文档、章纲、草稿、候选采纳、分镜、导出、一致性检查（实际 25 个，分核心/生成/任务/质量四组，见 §12.1）；
 - 1 个 preset（文娱工作台，白名单不挂 shell）+ 3 个技能；
 - 1 套数据模型 + 导出（md/csv）；
 - 验收标准见 [docs/02-product-blueprint.zh.md → §4](./docs/02-product-blueprint.zh.md#4-mvp第一版做什么建议-1012-周)。
@@ -219,7 +219,7 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
   3. 在 Windows 的 DSH 开发实例（源码 clone 或已装 Desktop 的独立 profile）安装/更新 bundle；
   4. 按 `docs/03` 的冒烟清单跑：安装 → 启动 → 中文/长路径读写 → 导出 → 重启恢复；
   5. 把结果（成功/失败、截图、日志）回写 issue 或 commit 说明。
-- **CI**：GitHub Actions（`.github/workflows/ci.yml`），`macos-latest` + `windows-latest` 跑 `node scripts/check.mjs`（语法 + 数据层端到端）。
+- **CI**：GitHub Actions（`.github/workflows/ci.yml`），Windows 跑 `node scripts/check.mjs`；macOS 由本机同一脚本覆盖（避免私有仓库 macos runner 排队被取消）。
 
 ### 8.1 秘密管理（强制）
 
@@ -230,17 +230,21 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 
 ---
 
-## 9. 路线图
+## 9. 路线图（执行阶段）
+
+> 2026-11-15 纠偏：旧版路线图与状态日志的 P 编号含义冲突。下表统一为**实际执行阶段**；P8 为下一步。
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| **P0 骨架** | 空 bundle（host + client + patch + preset）+ 3 页占位 + 项目数据模型 + 本地安装 | dev 实例里能安装、侧栏出现、项目可建 |
-| **P1 小说闭环** | 人物/设定/章纲/草稿/候选/采纳/导出 | 一个真实短篇从 0 到导出 md |
-| **P2 短剧闭环** | 分集大纲/剧本/分镜表/CSV/提示词 | 一集 12 镜可导出并被模型继续编辑 |
-| **P3 质量门** | 一致性检查/审校/版本/回滚/审批 | 3 类问题可检出；候选不采纳不进正文 |
-| **P4 生成接入** | 图像（封面/参考图）+ 成本预估 + jobs | 批量出 6 张图、失败可重试、预算可见 |
-| **P5 内测** | 中文 UX、示例项目、Windows 验证、安装包 | 非作者按文档 30 分钟跑通 |
-| **P6 完整版** | 视频/配音/剪辑清单/资产库/多 preset | 1 分钟短片全流程出片 |
+| **P0 骨架** | 空 bundle（host + client + patch + preset）+ 3 页占位 + 隔离 dev 实例 | 能安装、侧栏出现、ping 通 |
+| **P1 数据模型与工作台** | 项目目录、`project.json`、文档读写、3 页签、preset、3 技能 | 项目可建，文档可读写 |
+| **P2 候选稿与导出** | 候选稿独立存储、采纳/历史、小说 md、分镜 CSV | 候选不采纳不进正文；可导出 |
+| **P3 编辑·审阅·资产** | 章节编辑器、diff、审校展示、资产库、图像生成、路由鉴权 | 可编辑/对比/采纳；图像可生成 |
+| **P4 工具作用域** | 业务工具移入 preset 作用域（`./preset.js`） | 非文娱会话看不到 ent_* 工具 |
+| **P5 TTS 配音** | `/audio/speech`、音频资产、成本/预算、工作台播放 | 可生成并播放配音 |
+| **P6 生成任务队列** | queued/running/succeeded/failed/cancelled、取消、重试、持久化恢复 | 长任务不阻塞；失败可重试 |
+| **P7 质量门** | 确定性一致性检查（人物/分镜字段/镜号）、审校报告、历史回滚 | 3 类问题可检出；章节可回滚 |
+| **P8 作用域与视频** | session workspace、视频生成、示例项目、Windows 真机验收、安装说明 | 待定 |
 
 ---
 
@@ -270,25 +274,39 @@ scripts/dev-web.sh        # 打开 http://127.0.0.1:3081（首次会给带 token
 
 ## 12. 当前状态与下一步
 
-**已完成**：
-- 9 个同类项目的架构拆解（[docs/01](./docs/01-architecture-teardown.zh.md)）；
-- 全链条功能清单 + MVP + 数据模型 + 里程碑（[docs/02](./docs/02-product-blueprint.zh.md)）；
-- 开发环境/隔离/Windows 策略（[docs/03](./docs/03-dev-env-and-windows.zh.md)）；
-- 私有 GitHub 仓库（`harranhuang/dsh-auto-studio`）；
-- **P0 骨架（2026-11-13）**：`packages/ent-bundle`（Host 路由 ping + Client 侧栏入口/主面板）+ 隔离 dev 实例验证通过；
-- **P1 基础（2026-11-13）**：项目数据模型、4 个工具、3 页签工作台、`ent-studio` preset、3 个随包技能；
-- **P2 候选稿与导出（2026-11-13）**：12 个工具、候选稿采纳 + 历史快照、小说 md / 分镜 CSV 导出、工作台页签；
-- **P3 编辑·审阅·资产（2026-11-15）**：章节在线编辑（保存留 history）、候选稿 diff 对比、审校结果展示、资产库与图像生成工具、路由鉴权、15 个工具；
-- **P4 preset 作用域工具（2026-11-15）**：业务工具从 Host 全局注册移入 preset 作用域（`./preset.js`）；`/ping` 返回项目根；新增 [Windows 冒烟验收清单](./docs/04-windows-smoke.md)；
-- **P5 TTS 配音（2026-11-15）**：`ent_tts_generate`/`ent_tts_status`、音频资产、成本/预算、工作台配音表单；
-- **P6 生成任务队列（2026-11-15）**：图像/TTS 改为后台任务（`ent_task_start/list/get/cancel/retry`，22 个工具）、每项目队列 + 并发上限 + 取消/重试、任务持久化与重启恢复（未完成任务标记 interrupted）、工作台任务状态与操作；CI 覆盖成功/取消/重试。
+**已完成（P0–P7）**：
+- **P0 骨架**：bundle 安装、侧栏入口、隔离 dev 实例；
+- **P1 数据模型/工作台**：项目目录、文档读写、3 页签、preset、3 技能；
+- **P2 候选稿/导出**：候选稿、采纳/历史、小说 md、分镜 CSV；
+- **P3 编辑/审阅/资产**：编辑器、diff、审校展示、资产库、图像生成、路由鉴权；
+- **P4 工具作用域**：25 个工具均只在「文娱工作台」preset 注册；
+- **P5 TTS 配音**：OpenAI 兼容 `/audio/speech`、音频资产、预算；
+- **P6 任务队列**：后台生成、取消/重试、持久化与重启恢复；
+- **P7 质量门**：`lib/checks.js` 确定性检查（人物缺失/分镜字段/镜号/剧本缺失等）、`ent_check_consistency`、`reviews/` 报告、`ent_chapter_rollback` 历史回滚、工作台按钮。
 
-**未开始**：session/workspace 作用域、视频生成、Windows 真机人工验收。
+**未完成/待办（P8）**：
+- session/workspace 作用域（项目根目前为 `ENT_STUDIO_ROOT` / Host cwd）；
+- 视频生成（图生视频/分镜批量出片）；
+- 示例项目、安装说明/安装包；
+- Windows 真机人工验收；
+- 审批流不单独做 UI（符合 MVP 明确不做；采纳/导出即人工确认）。
 
 **下一步**：
-1. 办公室 Windows 按 [docs/04](./docs/04-windows-smoke.md) 跑真机冒烟（含 TTS/任务）；
-2. **P7 作用域**：项目根接 session workspace，路由按会话隔离；
-3. **P7 视频**：图生视频 / 分镜批量生成（复用任务队列）。
+1. 先做 **P8 作用域与视频**，或先做 **示例项目 + Windows 验收**（取决于你）；
+2. 视频/配音/剪辑清单按 [docs/02](./docs/02-product-blueprint.zh.md) 的全链条继续补齐。
+
+### 12.1 偏差与纠偏记录（2026-11-15）
+
+| 偏差 | 处理 |
+|---|---|
+| 旧路线图 P3=质量门、P4=生成、P5=内测、P6=完整版；实际迭代 P3=编辑/资产、P4=白名单、P5=TTS、P6=任务队列 | 已统一为 P0–P8 执行阶段（§9），旧编号废弃 |
+| 确定性检查只有 skill 文本，无代码；MVP 验收 #4 无法通过 | 已补 `lib/checks.js` + `ent_check_consistency` + 报告写 `reviews/` |
+| 版本/回滚只有 history 文件，无恢复入口 | 已补 `ent_chapter_history_list` / `ent_chapter_rollback` + 工作台恢复按钮 |
+| 3 个页面 → 同一面板 3 个页签 | 接受为设计决定（功能等价，导航更轻），docs/02 已记录 |
+| MVP 8–10 工具 → 25 工具 | 分核心/生成/任务/质量四组；全部 preset 作用域，未扩散到其他会话 |
+| 生成（图像/TTS/任务）先于质量门完成 | 排期调整；P7 已补质量门，不改变"质量优先"原则 |
+| CI 原计划 macOS+Windows → 仅 Windows | macOS 由本机 `check.mjs` 覆盖；避免私有仓库 macos runner 排队取消 |
+| session/workspace、视频、示例项目、Windows 验收未完成 | 明确列入 P8，不假装完成 |
 
 ---
 

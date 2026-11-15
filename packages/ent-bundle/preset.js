@@ -15,12 +15,14 @@ import {
   exportStoryboardCsv,
   listAssets,
   listCandidates,
+  listChapterHistory,
   listProjects,
   listReviews,
   projectOverview,
   readCandidate,
   readChapter,
   readDoc,
+  rollbackChapter,
   rejectCandidate,
   saveCandidate,
   saveChapter,
@@ -28,6 +30,7 @@ import {
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
+import { runConsistencyChecks } from './lib/checks.js'
 import {
   cancelGenerationTask,
   getGenerationTask,
@@ -312,6 +315,43 @@ const TOOL_DEFS = [
       required: ['projectId', 'taskId'],
     },
     async execute(args) { return retryGenerationTask(args.projectId, args.taskId) },
+  },
+  {
+    name: 'ent_check_consistency',
+    description: 'Run deterministic consistency checks (no model call) and save the report under reviews/consistency-<scope>.json.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        scope: { type: 'string', enum: ['all', 'novel', 'drama'], description: 'Check scope, default all.' },
+      },
+      required: ['projectId'],
+    },
+    async execute(args) { return runConsistencyChecks({ projectId: args.projectId, scope: args.scope ?? 'all' }) },
+  },
+  {
+    name: 'ent_chapter_history_list',
+    description: 'List history snapshots of one chapter.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' }, name: { type: 'string' } },
+      required: ['projectId', 'name'],
+    },
+    async execute(args) { return { history: await listChapterHistory({ projectId: args.projectId, name: args.name }) } },
+  },
+  {
+    name: 'ent_chapter_rollback',
+    description: 'Restore one chapter from a history snapshot (current version is snapshotted first).',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        name: { type: 'string' },
+        file: { type: 'string', description: 'History file name from ent_chapter_history_list.' },
+      },
+      required: ['projectId', 'name', 'file'],
+    },
+    async execute(args) { return rollbackChapter({ projectId: args.projectId, name: args.name, file: args.file }) },
   },
 ]
 

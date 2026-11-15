@@ -68,6 +68,8 @@ dsh web --no-open --port 3081
 | 8 | 资产区（未配置图像/TTS Key） | 分别显示"未配置图像供应商"/"未配置 TTS 供应商"；其他功能正常 |
 | 8.1 | 配置 TTS 后生成一条配音 | `assets/audio/*.mp3` 生成，页面可播放，`runs/tasks.json` 有成本记录 |
 | 8.2 | 资产区生成任务（图像/TTS） | 任务出现 queued/running → succeeded；可取消、失败/取消可重试；重启后未完成任务显示 interrupted |
+| 8.3 | 小说页「一致性检查」 | 生成 `reviews/consistency-novel.json`，显示错误/警告/总数 |
+| 8.4 | 编辑页「历史版本 → 恢复」 | 正文回滚；当前版本进入 history |
 | 9 | 未带 token 直接 curl `/api/ent-studio/ping` | 401/拒绝 |
 | 10 | 重启 `dsh web` 后 | 项目/章节/候选稿仍在，无插件激活警告 |
 | 11 | 卸载 bundle 后重启 | 侧栏入口消失，无报错 |

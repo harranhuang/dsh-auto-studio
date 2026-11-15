@@ -446,6 +446,7 @@ window.__ModuleLoader__.load({
       const [selectedChapter, setSelectedChapter] = React.useState(null)
       const [chapterDraft, setChapterDraft] = React.useState('')
       const [diffs, setDiffs] = React.useState({})
+      const [history, setHistory] = React.useState([])
 
       if (!project) return h(Muted, null, '先在「项目总览」选择一个项目（或新建一个）。')
 
@@ -454,7 +455,10 @@ window.__ModuleLoader__.load({
         try {
           const json = await api(`/projects/${project.id}/chapters/${encodeURIComponent(name)}`)
           setChapterDraft(json.content ?? '')
+          const historyJson = await api(`/projects/${project.id}/chapters/${encodeURIComponent(name)}/history`)
+          setHistory(historyJson.history ?? [])
         } catch (error) {
+          setHistory([])
           setMessage('章节读取失败：' + String(error?.message ?? error))
         }
       }
@@ -471,6 +475,38 @@ window.__ModuleLoader__.load({
           await reload()
         } catch (error) {
           setMessage('保存失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
+      async function runChecks() {
+        if (busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/checks`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ scope: 'novel' }),
+          })
+          const summary = json.report?.summary ?? {}
+          setMessage(`一致性检查完成：错误 ${summary.errors ?? 0} · 警告 ${summary.warnings ?? 0} · 共 ${summary.total ?? 0} 项（已写入 reviews/）`)
+          await reload()
+        } catch (error) {
+          setMessage('检查失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
+      async function restoreHistory(file) {
+        if (!selectedChapter || busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/chapters/${encodeURIComponent(selectedChapter)}/rollback`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ file }),
+          })
+          setMessage(`已恢复 ${json.restoredFrom}（当前版本已存入 ${json.historyFile ?? 'history/'}）`)
+          await openChapter(selectedChapter)
+          await reload()
+        } catch (error) {
+          setMessage('恢复失败：' + String(error?.message ?? error))
         } finally { setBusy(false) }
       }
 
@@ -514,7 +550,10 @@ window.__ModuleLoader__.load({
         h(ProjectHeader, { project }),
         h(Feedback, { message }),
         h(Card, null,
-          h(SectionTitle, { title: '章节', actions: h(Button, { onClick: exportNovel, disabled: busy || (data?.chapters ?? []).length === 0 }, '导出小说 md') }),
+          h(SectionTitle, { title: '章节', actions: h('div', { style: { display: 'flex', gap: 6 } },
+            h(Button, { onClick: runChecks, disabled: busy }, '一致性检查'),
+            h(Button, { onClick: exportNovel, disabled: busy || (data?.chapters ?? []).length === 0 }, '导出小说 md')
+          ) }),
           (data?.chapters ?? []).length === 0
             ? h(Muted, null, '还没有正式章节。让 Agent 用 ent_chapter_candidate_save 产出候选稿，采纳后才会出现在这里。')
             : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 } },
@@ -539,7 +578,21 @@ window.__ModuleLoader__.load({
                   border: '1px solid ' + COLORS.border, background: COLORS.codeBg, color: COLORS.text,
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', resize: 'vertical',
                 },
-              })
+              }),
+              h('div', { style: { marginTop: 10 } },
+                h('div', { style: { fontSize: 12, fontWeight: 600, marginBottom: 6 } }, `历史版本（${history.length}）`),
+                history.length === 0
+                  ? h(Muted, null, '暂无历史版本；再次保存后会出现。')
+                  : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                      history.slice(0, 8).map(item => h('div', {
+                        key: item.file,
+                        style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 11.5, color: COLORS.muted, border: '1px solid ' + COLORS.border, borderRadius: 6, padding: '4px 8px' },
+                      },
+                        h('span', null, `${item.file} · ${item.updatedAt.replace('T', ' ').slice(0, 19)} · ${item.bytes} 字节`),
+                        h(Button, { disabled: busy, onClick: () => restoreHistory(item.file) }, '恢复')
+                      ))
+                    )
+              )
             )
           : null,
         h(Card, null,
@@ -569,7 +622,9 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
                 data.reviews.map(review => h('div', { key: review.name, style: { fontSize: 12, color: COLORS.muted } },
                   `${review.name} · ${review.updatedAt.replace('T', ' ').slice(0, 19)} · ` +
-                  (review.content && review.content.summary ? String(review.content.summary).slice(0, 160) : '已记录')
+                  (review.content?.kind === 'consistency' && review.content.summary
+                    ? `错误 ${review.content.summary.errors ?? 0} · 警告 ${review.content.summary.warnings ?? 0} · 共 ${review.content.summary.total ?? 0} 项`
+                    : (review.content && review.content.summary ? String(review.content.summary).slice(0, 160) : '已记录'))
                 ))
               )
             )
@@ -598,12 +653,28 @@ window.__ModuleLoader__.load({
         } finally { setBusy(false); void reload() }
       }
 
+      async function runChecks() {
+        if (busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api(`/projects/${project.id}/checks`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ scope: 'drama' }),
+          })
+          const summary = json.report?.summary ?? {}
+          setMessage(`分镜检查完成：错误 ${summary.errors ?? 0} · 警告 ${summary.warnings ?? 0} · 共 ${summary.total ?? 0} 项（已写入 reviews/）`)
+          await reload()
+        } catch (error) {
+          setMessage('检查失败：' + String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
       const storyboards = state.data?.storyboards ?? []
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
         h(ProjectHeader, { project }),
         h(Feedback, { message }),
         h(Card, null,
-          h(SectionTitle, { title: '分镜表' }),
+          h(SectionTitle, { title: '分镜表', actions: h(Button, { onClick: runChecks, disabled: busy }, '一致性检查') }),
           storyboards.length === 0
             ? h(Muted, null, '还没有分镜表。让 Agent 用 ent_doc_save kind=storyboard name=ep-001 写入结构化镜头数组。')
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },

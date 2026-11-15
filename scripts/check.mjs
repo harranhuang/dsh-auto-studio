@@ -39,7 +39,7 @@ async function waitFor(fn, timeoutMs = 10_000) {
 }
 
 // 1) 语法
-for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js', 'lib/tasks.js']) {
+for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js', 'lib/tasks.js', 'lib/checks.js']) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
   ok(`${file} syntax`)
@@ -128,6 +128,37 @@ try {
   const editedChapter = await projects.readChapter({ projectId: project.id, name: 'ch-001' })
   if (!editedChapter.content.includes('手工编辑')) fail('chapter edit content')
   ok('chapter edit + history')
+
+  // 4.1) P7：历史回滚 + 确定性一致性检查
+  const history = await projects.listChapterHistory({ projectId: project.id, name: 'ch-001' })
+  if (history.length === 0) fail('chapter history list')
+  const beforeRollback = await projects.readChapter({ projectId: project.id, name: 'ch-001' })
+  const restored = await projects.rollbackChapter({ projectId: project.id, name: 'ch-001', file: history[0].file })
+  if (restored.restoredFrom !== history[0].file) fail('rollback restoredFrom')
+  const afterRollback = await projects.readChapter({ projectId: project.id, name: 'ch-001' })
+  if (afterRollback.content === beforeRollback.content) fail('rollback content unchanged')
+  const historyAfter = await projects.listChapterHistory({ projectId: project.id, name: 'ch-001' })
+  if (historyAfter.length <= history.length) fail('rollback did not snapshot current version')
+  ok('chapter history + rollback')
+
+  await projects.saveDoc({
+    projectId: project.id,
+    kind: 'storyboard',
+    name: 'ep-002',
+    content: [{ shot: 2, durationSec: 0, action: '缺字段镜头' }],
+  })
+  const checks = await import(pathToFileURL(path.join(bundle, 'lib', 'checks.js')).href)
+  const checked = await checks.runConsistencyChecks({ projectId: project.id, scope: 'all' })
+  if (checked.reviewName !== 'consistency-all') fail('consistency review name')
+  const codes = new Set(checked.report.issues.map(item => item.code))
+  for (const code of ['novel/chapter-too-short', 'drama/episode-script-missing', 'drama/shot-field-missing', 'drama/shot-numbering']) {
+    if (!codes.has(code)) fail(`consistency missing code ${code}`)
+  }
+  if (checked.report.summary.total < 3) fail('consistency issue count')
+  const reviewsAfter = await projects.listReviews(project.id)
+  const consistencyReview = reviewsAfter.find(review => review.name === 'consistency-all')
+  if (!consistencyReview || consistencyReview.content?.kind !== 'consistency') fail('consistency review persisted')
+  ok('deterministic consistency checks')
 
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
   const directAsset = await projects.saveAsset({ projectId: project.id, name: 'cover-001', bytes: png, mime: 'image/png', meta: { kind: 'image', prompt: 'direct', costUsd: 0.01 } })

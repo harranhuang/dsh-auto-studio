@@ -179,6 +179,32 @@ export async function listChapters(projectId) {
   return chapters
 }
 
+export async function listChapterHistory({ projectId, name }) {
+  const safeName = assertName(name, 'chapter')
+  const dir = path.join(projectDir(projectId), 'history')
+  const entries = await readdirSafe(dir)
+  const pattern = new RegExp(`^${safeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+\\.md$`)
+  const history = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !pattern.test(entry.name)) continue
+    const info = await stat(path.join(dir, entry.name))
+    history.push({ file: entry.name, bytes: info.size, updatedAt: info.mtime.toISOString() })
+  }
+  history.sort((a, b) => b.file.localeCompare(a.file))
+  return history
+}
+
+/** 从 history/*.md 恢复某一章；当前版本会先被保存进 history。 */
+export async function rollbackChapter({ projectId, name, file }) {
+  const safeName = assertName(name, 'chapter')
+  const safeFile = path.basename(String(file ?? ''))
+  const pattern = new RegExp(`^${safeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+\\.md$`)
+  if (!pattern.test(safeFile)) throw new Error('invalid history file')
+  const content = await readFile(path.join(projectDir(projectId), 'history', safeFile), 'utf8')
+  const result = await saveChapter({ projectId, name: safeName, content })
+  return { restoredFrom: safeFile, ...result }
+}
+
 /* ------------------------------------------------------------------ 候选稿 */
 
 function candidateDir(projectId, candidateId) {

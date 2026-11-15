@@ -1,40 +1,40 @@
-# @dsh-auto-studio/ent-bundle（P6）
+# @dsh-auto-studio/ent-bundle（P7）
 
-文娱垂直工作台 bundle：**项目数据模型 + 候选稿审阅 + 在线编辑 + diff + 资产/图像/TTS + 生成任务队列 + 导出 + preset 作用域工具 + 技能**。
+文娱垂直工作台 bundle：**项目数据模型 + 候选稿审阅 + 编辑/回滚 + 资产/图像/TTS + 任务队列 + 确定性质量门 + 导出 + preset 作用域工具 + 技能**。
 
-## P6 重点
+## P7 重点：质量门
 
 | 能力 | 说明 |
 |---|---|
-| **生成任务队列** | 图像/TTS 改为后台任务：`queued → running → succeeded/failed/cancelled`；支持取消、重试、并发上限、任务持久化 |
-| **重启恢复** | 进程重启后，遗留 queued/running 任务标记 `failed (interrupted)`，不假装完成 |
-| 工具 | 22 个，preset 作用域；新增 `ent_task_start/list/get/cancel/retry` |
-| TTS 配音 | OpenAI 兼容 `/audio/speech`；音频资产、成本/预算 |
-| 图像生成 | OpenAI 兼容 `/images/generations`；成本/预算 |
-| 编辑/审阅 | 章节编辑器（history 快照）、候选稿行级 diff、采纳/拒绝、审校展示 |
-| 路由鉴权 | 所有 `/api/ent-studio/*` 走 `connection.requestRejection` |
+| **确定性检查** | `lib/checks.js`：不调用模型，检查人物缺失、章节过短、人物未出场、分镜字段缺失、镜号不连续、时长无效、剧本缺失、人物未登记等；报告写 `reviews/consistency-<scope>.json` |
+| **历史回滚** | `ent_chapter_history_list` / `ent_chapter_rollback`：从 `history/` 恢复章节，恢复前先把当前版本存 history |
+| **工作台** | 小说页「一致性检查」+「历史版本/恢复」；短剧页「一致性检查」；审校结果展示错误/警告数 |
+| 工具 | 25 个，全部只在「文娱工作台」preset 作用域注册 |
 
-## 任务 API（Agent 工具 / Host 路由）
+## 工具（25 个）
+
+- 项目/文档（5）：`ent_project_create/list/overview`、`ent_doc_read/save`
+- 候选稿（5）：`ent_chapter_candidate_save/list/read/accept/reject`
+- 导出（2）：`ent_novel_export`、`ent_storyboard_export_csv`
+- 图像/资产（3）：`ent_image_generate`、`ent_assets_list`、`ent_reviews_list`
+- 配音（2）：`ent_tts_generate`、`ent_tts_status`
+- 任务（5）：`ent_task_start/list/get/cancel/retry`
+- 质量（3）：`ent_check_consistency`、`ent_chapter_history_list`、`ent_chapter_rollback`
+
+## Host 路由（新增 quality）
 
 ```
-POST /projects/:id/tasks            {kind:"image"|"tts", name, prompt?/text?, voice?, size?}
-GET  /projects/:id/tasks            ?status=
-GET  /projects/:id/tasks/:tid
-POST /projects/:id/tasks/:tid/cancel
-POST /projects/:id/tasks/:tid/retry
+POST /api/ent-studio/projects/:id/checks                 {scope:"all"|"novel"|"drama"}
+GET  /api/ent-studio/projects/:id/chapters/:name/history
+POST /api/ent-studio/projects/:id/chapters/:name/rollback {file}
 ```
 
-任务记录：`<project>/runs/generation-tasks.json`；成本/运行账本仍在 `runs/tasks.json`。
-并发：`ENT_TASK_CONCURRENCY`（默认 1，按项目）。
+其余路由：projects / overview / candidates / chapters / reviews / assets / images / audio / tasks / export。
+全部需要登录会话凭证（`connection.requestRejection`）。
 
-## 工具（22 个，仅「文娱工作台」preset 可见）
+## 生成任务（P6）
 
-- 项目/文档：`ent_project_create`、`ent_project_list`、`ent_project_overview`、`ent_doc_read`、`ent_doc_save`
-- 候选稿：`ent_chapter_candidate_save/list/read/accept/reject`
-- 导出：`ent_novel_export`、`ent_storyboard_export_csv`
-- 图像：`ent_image_generate`、`ent_assets_list`、`ent_reviews_list`
-- 配音：`ent_tts_generate`、`ent_tts_status`
-- 任务：`ent_task_start`、`ent_task_list`、`ent_task_get`、`ent_task_cancel`、`ent_task_retry`
+`POST/GET /projects/:id/tasks`、`GET /tasks/:tid`、`POST /tasks/:tid/{cancel,retry}`；任务记录 `runs/generation-tasks.json`；并发 `ENT_TASK_CONCURRENCY`（默认 1）。
 
 ## 环境变量
 
@@ -43,7 +43,6 @@ POST /projects/:id/tasks/:tid/retry
 ENT_IMAGE_BASE_URL=https://api.openai.com/v1
 ENT_IMAGE_API_KEY=sk-...
 ENT_IMAGE_MODEL=dall-e-3
-ENT_IMAGE_SIZE=1024x1024
 ENT_IMAGE_COST_USD=0.04
 ENT_IMAGE_BUDGET_USD=5
 
@@ -52,31 +51,23 @@ ENT_TTS_BASE_URL=
 ENT_TTS_API_KEY=
 ENT_TTS_MODEL=tts-1
 ENT_TTS_VOICE=alloy
-ENT_TTS_FORMAT=mp3
 ENT_TTS_COST_USD=0.015
 ENT_TTS_BUDGET_USD=5
 
-# 任务并发（每项目）
 ENT_TASK_CONCURRENCY=1
 ```
 
-## 工作台 UI
+## 验证（P7）
 
-- 资产区顶部显示任务列表（queued/running/succeeded/failed/cancelled），可取消/重试；
-- 生成按钮改为"提交任务"，轮询刷新；任务成功后自动刷新资产；
-- 图像/音频资产可预览/播放。
+1. `node scripts/check.mjs` 全绿（语法、preset 契约、数据层、图像/TTS、任务、**检查/回滚**）；
+2. `/ping` → `version:"0.8.0"`、`scope:"P7"`；
+3. 小说页「一致性检查」→ `reviews/consistency-all.json`，显示错误/警告数；
+4. 历史版本 → 恢复 → 正文回滚，当前版本进 history；
+5. 未带 token → 401；非文娱 preset 看不到 ent_* 工具。
 
-## 验证（P6）
-
-1. `node scripts/check.mjs` 全绿（含 mock 图像/TTS、预算、任务成功/取消/重试）；
-2. `/ping` → `version:"0.7.0"`、`scope:"P6"`；
-3. 工作台任务状态流转正确；取消后不再产出；失败/取消可重试（新任务）；
-4. 重启后未完成任务变为 `failed (interrupted)`（本地可手工验证）；
-5. 未带 token → 401；`--dump-config` 仍包含 preset/ent-tools。
-
-## 已知限制（P6 → P7）
+## 已知限制（P7 → P8）
 
 - 项目根仍为 Host 进程 cwd（`ENT_STUDIO_ROOT` 可覆盖），未接 session workspace；
 - 视频生成未接入；
-- 任务进度只有状态，没有百分比（图像/TTS provider 不提供进度）；
-- Windows 真机人工验收待执行。
+- 示例项目、安装包、Windows 真机验收未完成；
+- 检查规则是启发式（人物名出现、必填字段、镜号），不是语义级设定冲突检测；后续可加规则 JSON/LLM 辅助复核（但确定性层不依赖模型）。

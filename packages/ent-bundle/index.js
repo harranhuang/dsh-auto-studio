@@ -1,8 +1,8 @@
 /**
- * ent-bundle：Host 半（P4）。
+ * ent-bundle：Host 半（P7）。
  *
  * 职责：
- *   1. 工作台 HTTP 路由（项目/文档/候选稿/资产/导出）；
+ *   1. 工作台 HTTP 路由（项目/文档/候选稿/资产/任务/质量/导出）；
  *   2. 把随包技能同步到 $DSH_HOME/skills；
  *   3. 业务工具不在这里注册——它们在 preset 作用域的 ./preset.js 里，
  *      只有选择「文娱工作台」预设的会话才看得到 ent_* 工具。
@@ -19,12 +19,14 @@ import {
   exportStoryboardCsv,
   listAssets,
   listCandidates,
+  listChapterHistory,
   listProjects,
   listReviews,
   projectOverview,
   readAssetFile,
   readCandidate,
   readChapter,
+  rollbackChapter,
   projectsRoot,
   rejectCandidate,
   saveCandidate,
@@ -32,6 +34,7 @@ import {
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
+import { runConsistencyChecks } from './lib/checks.js'
 import {
   cancelGenerationTask,
   getGenerationTask,
@@ -104,7 +107,7 @@ export function apply(ctx) {
         }
 
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.7.0', scope: 'P6', root: projectsRoot(), time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.8.0', scope: 'P7', root: projectsRoot(), time: new Date().toISOString() })
           return
         }
 
@@ -207,6 +210,24 @@ export function apply(ctx) {
             asset: await generateSpeech({ projectId: parts[1], text: body.text, name: body.name, voice: body.voice }),
             ttsProvider: ttsProviderStatus(),
           })
+          return
+        }
+
+        // ---- P7：确定性检查 / 章节历史回滚 ----
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'chapters' && parts[4] === 'history' && method === 'GET') {
+          sendJson(res, 200, { ok: true, history: await listChapterHistory({ projectId: parts[1], name: decodeURIComponent(parts[3]) }) })
+          return
+        }
+
+        if (parts.length === 5 && parts[0] === 'projects' && parts[2] === 'chapters' && parts[4] === 'rollback' && method === 'POST') {
+          const body = await readJsonBody(req)
+          sendJson(res, 200, { ok: true, ...(await rollbackChapter({ projectId: parts[1], name: decodeURIComponent(parts[3]), file: body.file })) })
+          return
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'checks' && method === 'POST') {
+          const body = await readJsonBody(req)
+          sendJson(res, 200, { ok: true, ...(await runConsistencyChecks({ projectId: parts[1], scope: body.scope })) })
           return
         }
 
