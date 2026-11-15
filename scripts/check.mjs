@@ -268,5 +268,7 @@ try {
 
   console.log('\nALL CHECKS PASSED')
 } finally {
-  await rm(tempRoot, { recursive: true, force: true })
+  // Windows 上后台任务可能在检查结束后仍在写 runs/，递归删除会偶发 ENOTEMPTY。
+  await new Promise(resolve => setTimeout(resolve, 500))
+  await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }
