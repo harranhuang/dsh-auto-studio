@@ -1,6 +1,6 @@
 ---
 name: consistency-check
-description: Use before finalizing or exporting a novel/short-drama project to run deterministic consistency and completeness checks (人物 / 设定 / 分镜 / 格式).
+description: Use before accepting or exporting a novel chapter to check deterministic consistency and completeness (人物 / 设定 / 章纲 / 格式).
 ---
 
 # 一致性检查 SOP（P1）
@@ -16,15 +16,6 @@ description: Use before finalizing or exporting a novel/short-drama project to r
 - [ ] 字数与目标偏差是否超过 20%
 - [ ] 章节文件命名是否 `ch-00N.md` 且连续
 
-## 短剧 / 漫剧
-
-- [ ] 分镜 `shot` 是否从 1 连续；`durationSec` 合计是否接近目标
-- [ ] 每个镜头是否具备必填字段（景别/运镜/场景/人物/动作/prompt）
-- [ ] 分镜人物是否都在人物卡中；场景是否在场景/地点清单中
-- [ ] 台词是否与剧本一致（逐句对照）
-- [ ] 相邻镜头是否写明衔接（continuity）
-- [ ] 分镜提示词是否复用同一套风格描述（视觉圣经）
-
 ## 输出格式
 
 1. **结论**：通过 / 有 N 个问题（按严重度：阻断 > 警告 > 建议）
@@ -33,7 +24,7 @@ description: Use before finalizing or exporting a novel/short-drama project to r
 
 ## 保存结果
 
-- 用 `ent_doc_save({projectId, kind:'review', name:'ch-001'（或 ep-001）, content:{...}})` 把检查结果写入 `reviews/`；
+- 用 `ent_doc_save({projectId, kind:'review', name:'ch-001', content:{...}})` 把检查结果写入 `reviews/`；
 - 阻断问题未解决时，不要 `ent_chapter_candidate_accept`，也不要导出。
 
 ## 约束

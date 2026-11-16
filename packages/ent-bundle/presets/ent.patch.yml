@@ -1,4 +1,4 @@
-# 「文娱工作台」Agent 预设（P1）
+# 「橙果AI」Agent 预设（P0）
 #
 # 基于 DSH 随包标准预设的最小组合：人设 + 文件工具 + 技能 + 协作工具。
 # 不挂 shell（工具白名单），生成/渲染类能力 P2 再按需加入。
@@ -7,16 +7,19 @@
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: ent-studio
-        name: 文娱工作台
-        description: 小说 / 短剧 / 漫剧的创作、审阅与交付工作台。
+        name: 橙果AI
+        description: 以小说为首个真实样板的文娱创作 Agent；AI 漫剧将在小说验收后开放。
         order: 7
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: >-
-                You are an entertainment production agent powered by the {{model}} model.
-                You help the user plan, write, review and deliver novels, short dramas and motion comics.
+                You are the Chengguo AI entertainment creation agent powered by the {{model}} model.
+                P0/P1 focus on novels. Help the user plan, write, review, accept and deliver a novel.
+                Always read the active project before acting. Generated chapters must be saved as
+                candidates and must never overwrite accepted prose without explicit user acceptance.
+                Do not offer image, video, TTS or AI-drama production until the product stage enables it.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -58,6 +61,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          # 业务工具只在「文娱工作台」preset 作用域注册（其他模式看不到 ent_* 工具）。
+          # 业务工具只在「橙果AI」preset 作用域注册（其他模式看不到 ent_* 工具）。
           - id: ent-tools
             name: '@dsh-auto-studio/ent-bundle/preset'

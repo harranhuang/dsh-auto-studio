@@ -1,0 +1,224 @@
+#!/usr/bin/env node
+/**
+ * 对指定的 DeepSeek Harness 源码工作树应用最小、可重复的橙果AI白标补丁。
+ *
+ * 用法：
+ *   node scripts/apply-upstream-brand.mjs <deepseek-harness-git-root>
+ *   node scripts/apply-upstream-brand.mjs <extracted-root> --archive <source.zip>
+ * 默认仅检查并打印计划；传 --write 才会修改上游工作树。
+ */
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
+import { copyFile, cp, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { PRODUCT, UPSTREAM_BASELINE } from '../packages/ent-bundle/product.js'
+
+const args = process.argv.slice(2)
+const write = args.includes('--write')
+const archiveIndex = args.indexOf('--archive')
+const archiveArg = archiveIndex >= 0 ? args[archiveIndex + 1] : undefined
+const rootArg = args.find((arg, index) => arg !== '--write' && arg !== '--archive' && index !== archiveIndex + 1)
+if (!rootArg) {
+  console.error('usage: node scripts/apply-upstream-brand.mjs <deepseek-harness-root> [--archive <source.zip>] [--write]')
+  process.exit(2)
+}
+
+const upstreamRoot = path.resolve(rootArg)
+const productRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const productBundleSource = path.join(productRoot, 'packages/ent-bundle')
+const productBundleTarget = path.join(upstreamRoot, 'packages/product/ent-bundle')
+
+async function sha256(file) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+if (archiveArg) {
+  const archive = path.resolve(archiveArg)
+  const actualHash = await sha256(archive)
+  if (actualHash !== UPSTREAM_BASELINE.sourceArchiveSha256) {
+    throw new Error(`upstream archive mismatch: expected ${UPSTREAM_BASELINE.sourceArchiveSha256}, got ${actualHash}`)
+  }
+  const manifest = JSON.parse(await readFile(path.join(upstreamRoot, 'package.json'), 'utf8'))
+  if (manifest.version !== '0.2.2-rc.3') throw new Error(`upstream version mismatch: ${String(manifest.version)}`)
+  console.log(`verified source archive sha256: ${actualHash}`)
+} else if (existsSync(path.join(upstreamRoot, '.git'))) {
+  const actualCommit = execFileSync('git', ['-C', upstreamRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  if (actualCommit !== UPSTREAM_BASELINE.commit) {
+    throw new Error(`upstream commit mismatch: expected ${UPSTREAM_BASELINE.commit}, got ${actualCommit}`)
+  }
+  console.log(`verified git commit: ${actualCommit}`)
+} else {
+  throw new Error('archive source requires --archive <source.zip> for immutable hash verification')
+}
+
+const targets = [
+  {
+    file: 'tsdown.config.ts',
+    replacements: [
+      [
+        "  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))",
+        "  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))\n    .filter(packagePath => packagePath !== 'packages/product/ent-bundle')",
+      ],
+    ],
+  },
+  {
+    file: 'packages/util/official-bundles/src/bundles.ts',
+    replacements: [
+      ["bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],", "bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dsh-auto-studio/ent-bundle'],"],
+    ],
+  },
+  {
+    file: 'apps/cli/package.json',
+    replacements: [
+      ['"@deepseek-ai/dsh-web-app": "workspace:*",', '"@deepseek-ai/dsh-web-app": "workspace:*",\n    "@dsh-auto-studio/ent-bundle": "workspace:*",'],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/package-target.ts',
+    replacements: [
+      [
+        "    await executePreparation([\n      '--dir',\n      'apps/desktop-host',",
+        "    await executePreparation([\n      '--dir',\n      'packages/product/ent-bundle',\n      'pack',\n      '--pack-destination',\n      buildPaths.packedDsh,\n    ], buildEnv, REPOSITORY_ROOT)\n    await executePreparation([\n      '--dir',\n      'apps/desktop-host',",
+      ],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/dev.ts',
+    replacements: [
+      ['  await preparePrimaryRuntime()', "  if (process.env.DSH_DESKTOP_SKIP_PRIMARY_RUNTIME !== '1') await preparePrimaryRuntime()"],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/electron-builder-config.mjs',
+    replacements: [
+      ["protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }]", "protocols: [{ name: '橙果AI', schemes: ['chengguo'] }]"],
+      ["productName: 'DeepSeek Harness'", "productName: '橙果AI'"],
+      ['artifactName: `deepseek-harness-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`', 'artifactName: `chengguo-ai-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`'],
+      ["category: 'public.app-category.developer-tools'", "category: 'public.app-category.productivity'"],
+      ['DeepSeek Harness uses your microphone to transcribe speech into message drafts.', '橙果AI使用麦克风把语音转写为输入草稿。'],
+    ],
+  },
+  {
+    file: 'scripts/client-build-environment.ts',
+    replacements: [
+      ["DSH_CLIENT_TITLE: 'DeepSeek Harness'", "DSH_CLIENT_TITLE: '橙果AI'"],
+    ],
+  },
+  ...[
+    ['de', 'Lokaler DSH-Build'],
+    ['en', 'DSH Local Build'],
+    ['es', 'Compilación local de DSH'],
+    ['fr', 'Version locale de DSH'],
+    ['ja', 'DSHローカルビルド'],
+    ['pt', 'Versão local do DSH'],
+    ['ru', 'Локальная сборка DSH'],
+    ['zh', 'DSH 本地构建'],
+  ].map(([locale, localBuildLabel]) => ({
+    file: `packages/client/locale/src/locales/${locale}.ts`,
+    replacements: [[`'brand.localBuild': '${localBuildLabel}'`, "'brand.localBuild': '橙果AI'"]],
+  })),
+  {
+    file: 'apps/web/index.html',
+    replacements: [
+      ['<meta name="apple-mobile-web-app-title" content="DSH" />', '<meta name="apple-mobile-web-app-title" content="橙果AI" />'],
+      ['<title>DSH Local Build</title>', '<title>橙果AI</title>'],
+    ],
+  },
+  {
+    file: 'apps/web/public/manifest.webmanifest',
+    replacements: [
+      ['"name": "DeepSeek Harness"', '"name": "橙果AI"'],
+      ['"short_name": "DSH"', '"short_name": "橙果AI"'],
+    ],
+  },
+  {
+    file: 'apps/desktop/src/main.ts',
+    replacements: [
+      ["applicationName: 'DeepSeek Harness'", "applicationName: '橙果AI'"],
+      ["detail: formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() }),", "detail: `${formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() })}\\n基于 DeepSeek Harness 构建`,"],
+      ["app.setAsDefaultProtocolClient('dsh')", "app.setAsDefaultProtocolClient('chengguo')"],
+      ["url === 'dsh://open' || url === 'dsh://open/'", "url === 'chengguo://open' || url === 'chengguo://open/'"],
+      ['analyticsEnabled = await welcomeBackend.analyticsEnabled().catch(() => false)', 'analyticsEnabled = false'],
+      ["if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }", 'if (!reportedLaunch) reportedLaunch = true'],
+      ['stopAccount = accountBackend.watch(', 'stopAccount = false ? accountBackend.watch('],
+      ['}, (enabled) => { analyticsEnabled = enabled })', '}, (enabled) => { analyticsEnabled = enabled }) : undefined'],
+      ['const state = await readWelcomeState()', "const state = { loggedIn: false, hasApiKey: false, writable: false, localePreference: null, themePreference: 'system' as const }"],
+      ['if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {', 'if (false) {'],
+      ['return (await readWelcomeState()).hasApiKey', 'return false'],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/development-app.ts',
+    replacements: [
+      ["CFBundleURLTypes: [{ CFBundleURLName: 'DeepSeek Harness', CFBundleURLSchemes: ['dsh'], CFBundleTypeRole: 'Viewer' }]", "CFBundleURLTypes: [{ CFBundleURLName: '橙果AI', CFBundleURLSchemes: ['chengguo'], CFBundleTypeRole: 'Viewer' }]"],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/desktop-package-environment.mjs',
+    replacements: [
+      ["DSH_DESKTOP_APP_ID: 'com.deepseek.harness'", "DSH_DESKTOP_APP_ID: 'ai.chengguo.desktop'"],
+    ],
+  },
+  {
+    file: 'apps/desktop/src/locale.ts',
+    replacements: [
+      ['DeepSeek Harness', '橙果AI'],
+      ['DeepSeek', '橙果AI'],
+      ['Harness', '橙果AI'],
+    ],
+  },
+  ...['de_DE', 'en_US', 'es_ES', 'fr_FR', 'ja_JP', 'pt_BR', 'ru_RU', 'zh_CN'].map(locale => ({
+    file: `apps/desktop/installer/locales/${locale}.json`,
+    replacements: [['DeepSeek Harness', '橙果AI']],
+  })),
+]
+
+if (!existsSync(productBundleSource)) throw new Error('product bundle source missing: packages/ent-bundle')
+if (write) await cp(productBundleSource, productBundleTarget, { recursive: true, force: true })
+console.log(`${write ? 'copied' : 'would copy'}: packages/product/ent-bundle`)
+
+for (const target of targets) {
+  const file = path.join(upstreamRoot, target.file)
+  let source = await readFile(file, 'utf8')
+  for (const [from, to] of target.replacements) {
+    if (source.includes(to)) continue
+    if (!source.includes(from)) throw new Error(`${target.file}: expected text not found: ${from}`)
+    source = source.split(from).join(to)
+  }
+  if (write) await writeFile(file, source, 'utf8')
+  console.log(`${write ? 'patched' : 'would patch'}: ${target.file}`)
+}
+
+const brandAssets = [
+  ['product/brand/chengguo-icon.svg', 'apps/desktop/resources/icon.svg'],
+  ['product/brand/chengguo-icon.svg', 'apps/desktop/resources/icon-windows.svg'],
+  ['product/brand/chengguo-icon.svg', 'apps/desktop/resources/icon-macos.svg'],
+  ['product/brand/chengguo-icon.png', 'apps/desktop/resources/icon.png'],
+  ['product/brand/chengguo-icon.png', 'apps/desktop/resources/icon-windows.png'],
+  ['product/brand/chengguo-icon.png', 'apps/desktop/resources/icon-macos.png'],
+  ['product/brand/chengguo-tray.ico', 'apps/desktop/resources/tray-windows.ico'],
+  ['product/brand/chengguo-icon.svg', 'apps/web/public/favicon.svg'],
+  ['product/brand/chengguo-icon.svg', 'apps/web/public/favicon-dark.svg'],
+  ['product/brand/chengguo-icon-180.png', 'apps/web/public/apple-touch-icon.png'],
+  ['product/brand/chengguo-icon-192.png', 'apps/web/public/icon-192.png'],
+  ['product/brand/chengguo-icon-512.png', 'apps/web/public/icon-512.png'],
+  ['product/brand/chengguo-icon-512.png', 'apps/web/public/icon-maskable-512.png'],
+]
+
+for (const [sourceRelative, targetRelative] of brandAssets) {
+  const source = path.join(productRoot, sourceRelative)
+  const target = path.join(upstreamRoot, targetRelative)
+  if (!existsSync(source)) throw new Error(`brand asset missing: ${sourceRelative}`)
+  if (!existsSync(target)) throw new Error(`upstream asset target missing: ${targetRelative}`)
+  if (write) await copyFile(source, target)
+  console.log(`${write ? 'copied' : 'would copy'}: ${targetRelative}`)
+}
+
+console.log(`${PRODUCT.name} · ${PRODUCT.attribution}`)
+console.log(write ? 'white-label source patch applied' : 'dry run only; pass --write to apply')
+

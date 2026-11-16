@@ -31,6 +31,10 @@ ent-projects/
 # --- 临时 / 草稿 ---
 scratch/
 .tmp/
+.dsh-dev/
+.tooling/
+.upstream*/
+.playwright-cli/
 
 # --- 用户提供的参考文章：不入库 ---
 *.rtf

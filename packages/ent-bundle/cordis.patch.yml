@@ -1,7 +1,81 @@
-# ent-bundle：文娱工作台组合包
+# ent-bundle：橙果AI组合包
 #
 # 一行插入：Host 半（index.js）注册路由/工具，Client 半（client.js）注册侧栏入口与主面板。
 # 后续拆包时，这一层可以改为引用 ent-host / ent-client，而本文件保持不变。
 - insert:
     - id: ent-bundle
       name: '@dsh-auto-studio/ent-bundle'
+
+# 橙果AI P0 是封闭的小说 Agent 产品，不暴露上游账号、任意供应商、插件市场或自动化任务。
+# 这些覆盖发生在官方 web/desktop bundle 之后；后续开放能力必须通过 README 阶段门。
+- id: deepseek-account
+  disabled: true
+
+- id: llm-deepseek
+  disabled: true
+
+- id: llm-deepseek-account
+  disabled: true
+
+- id: ui-settings-account
+  disabled: true
+
+- id: ui-account-notifications
+  disabled: true
+
+- id: ui-settings-models
+  disabled: true
+
+- id: ui-settings-general
+  disabled: true
+
+- id: ui-model-selection
+  disabled: true
+
+- id: ui-plugin-manager
+  disabled: true
+
+- id: ui-settings-plugin-inventory
+  disabled: true
+
+- id: schedule
+  disabled: true
+
+- id: ui-schedule
+  disabled: true
+
+# P0 不做 Office/Python 交付，避免非核心 Primary Runtime 下载阻塞桌面壳验收。
+- id: office-kit
+  disabled: true
+
+- id: workspace-dependencies
+  disabled: true
+
+- id: skill-office
+  disabled: true
+
+- id: desktop-product-telemetry
+  disabled: true
+
+- id: ui-brand-official
+  disabled: true
+
+- id: ui-agent-preset
+  disabled: true
+
+- id: entry-customization
+  disabled: true
+
+- id: ui-settings-session-log
+  disabled: true
+
+- id: ui-settings-plugins
+  disabled: true
+
+- id: ui-settings-shell
+  disabled: true
+
+- id: agent-preset-registry
+  config:
+    default: ent-studio
+    selectedDefault: ent-studio

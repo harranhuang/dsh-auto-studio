@@ -1,5 +1,7 @@
 # 开发环境、隔离与跨平台（macOS 开发 → Windows 使用）
 
+> **历史研究说明（2026-11-16）**：本文记录上一轮 macOS 插件开发环境，不再是橙果AI白标桌面的现行执行手册；其中 `dsh-v0.2.2-rc.2`、目录和“最终只交付 bundle”等结论已被根 README 覆盖。当前 Windows P0 基线、已完成项和真机待办见 [06-p0-implementation-log.zh.md](./06-p0-implementation-log.zh.md)。
+
 > 回答两个问题：①在本机开发会不会改动/破坏你正在用的这个 DSH？②未来要在 Windows 上用，现在该怎么布局？
 >
 > 结论先行：**不会破坏，前提是"开发实例"和"日常实例"物理隔离**。你正在对话的这个 DSH 是 `/Applications/DeepSeek Harness.app` 里的签名应用；开发用**源码 clone + 独立 `DSH_HOME` + 独立 profile**，两者互不影响。你的最终产物是**一个 bundle / profile**，不是修改 DSH 本体——所以"开发目标"和"日常使用"可以长期共存。

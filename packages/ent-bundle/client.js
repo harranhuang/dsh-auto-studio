@@ -1,10 +1,10 @@
 /**
- * ent-bundle：Client 半（P3）。
+ * ent-bundle：橙果AI Client 半（P0）。
  *
  * 侧栏入口 + 主面板工作台：
  *   - 项目总览：项目列表 / 新建 / 选择
  *   - 小说：章节编辑器（保存留 history）、候选稿 diff / 采纳 / 拒绝、审校结果、资产
- *   - 短剧·漫剧：分镜表列表、导出 CSV、资产（参考图）
+ * 旧原型的媒体和 AI 漫剧组件暂时保留在源码中，但 P0 不路由、不展示。
  */
 window.__ModuleLoader__.load({
   id: '@dsh-auto-studio/ent-bundle',
@@ -13,21 +13,22 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_ID = 'ent-studio'
-    const PANEL_LABEL = '文娱工作台'
+    const PANEL_LABEL = '橙果AI'
     const TYPES = [
       { id: 'novel', label: '小说' },
-      { id: 'drama', label: '短剧' },
-      { id: 'comic', label: '漫剧' },
     ]
     const TYPE_LABEL = Object.fromEntries(TYPES.map(item => [item.id, item.label]))
 
     const COLORS = {
-      text: 'var(--dsw-alias-text-primary, #1f2328)',
-      muted: 'var(--dsw-alias-text-secondary, rgba(31,35,40,.62))',
-      border: 'var(--dsw-alias-border, rgba(127,127,127,.28))',
-      surface: 'var(--dsw-alias-bg-elevated, transparent)',
-      accent: 'var(--dsw-alias-brand-primary, #247bbf)',
-      accentSoft: 'var(--dsw-alias-bg-accent, rgba(36,123,191,.10))',
+      text: 'var(--dsw-alias-text-primary, #2a211b)',
+      muted: 'var(--dsw-alias-text-secondary, rgba(68,53,43,.62))',
+      border: 'var(--dsw-alias-border, rgba(119,91,68,.22))',
+      surface: 'var(--dsw-alias-bg-elevated, #fffdf9)',
+      surfaceWarm: 'color-mix(in srgb, var(--dsw-alias-bg-elevated, #fffdf9) 92%, #f4b066 8%)',
+      accent: '#e86f24',
+      accentStrong: '#bd4811',
+      accentSoft: 'rgba(232,111,36,.11)',
+      ink: '#3c2b21',
       danger: 'var(--dsw-alias-text-danger, #c0392b)',
       success: 'var(--dsw-alias-text-success, #1e8449)',
       codeBg: 'rgba(127,127,127,.07)',
@@ -57,6 +58,25 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M12 13h5' }),
         h('path', { d: 'M12 16h4' })
       )
+    }
+
+    function ProductBrandMark(props) {
+      const size = Number(props?.size) || 24
+      return h('div', {
+        'aria-label': '橙果AI',
+        style: {
+          width: size, height: size, borderRadius: Math.max(6, Math.round(size * 0.28)),
+          display: 'grid', placeItems: 'center', color: '#fff', background: COLORS.accent,
+          fontSize: Math.max(11, Math.round(size * 0.5)), fontWeight: 800, lineHeight: 1,
+          boxShadow: '0 4px 12px rgba(232,111,36,.18)',
+        },
+      }, '橙')
+    }
+
+    function ProductBrandName() {
+      return h('div', {
+        style: { color: COLORS.ink, fontSize: 16, fontWeight: 760, letterSpacing: '-.02em', whiteSpace: 'nowrap' },
+      }, '橙果AI')
     }
 
     function Button(props) {
@@ -152,6 +172,94 @@ window.__ModuleLoader__.load({
       return [state, load]
     }
 
+    function useBootstrap() {
+      const [state, setState] = React.useState({ status: 'loading', data: null, error: null })
+      const load = React.useCallback(async () => {
+        try {
+          const data = await api('/bootstrap')
+          setState({ status: 'ready', data, error: null })
+        } catch (error) {
+          setState({ status: 'error', data: null, error: String(error?.message ?? error) })
+        }
+      }, [])
+      React.useEffect(() => { void load() }, [load])
+      return [state, load]
+    }
+
+    /**
+     * 从 DSH 宿主的实时 Controller 状态中解析当前主会话及其 Workspace，
+     * 并把真实身份写回橙果项目。未知时只等待，不写占位值。
+     */
+    function useHostProjectBinding(project, sessions, workspaces, onPersisted) {
+      const [state, setState] = React.useState({ status: 'idle', binding: null, error: null })
+      const lastPersisted = React.useRef(null)
+
+      React.useEffect(() => {
+        if (!project?.id || !sessions?.list || !workspaces?.list) {
+          setState({ status: 'idle', binding: null, error: null })
+          return undefined
+        }
+
+        let disposed = false
+        let writing = false
+
+        const reconcile = () => {
+          if (disposed) return
+          const sessionState = sessions.list.getSnapshot()
+          const workspaceState = workspaces.list.getSnapshot()
+          if (sessionState?.phase !== 'ready' || workspaceState?.phase !== 'ready') {
+            setState(current => current.status === 'loading' ? current : { status: 'loading', binding: null, error: null })
+            return
+          }
+
+          const sessionId = sessionState.ids.find(id => Number(sessionState.byId[id]?.retainedBy?.mainView ?? 0) > 0)
+          const workspace = sessionId
+            ? workspaceState.items.find(item => item.sessionIds.includes(sessionId))
+            : undefined
+          if (!sessionId || !workspace) {
+            setState({ status: 'waiting', binding: null, error: null })
+            return
+          }
+
+          const binding = {
+            workspaceId: workspace.workspaceId,
+            workspacePath: workspace.path,
+            sessionId,
+          }
+          const signature = `${project.id}\n${binding.workspaceId}\n${binding.workspacePath}\n${binding.sessionId}`
+          const current = project.binding
+          const alreadyBound = current?.workspaceId === binding.workspaceId
+            && current?.workspacePath === binding.workspacePath
+            && current?.sessionId === binding.sessionId
+          setState({ status: alreadyBound ? 'bound' : 'binding', binding, error: null })
+          if (alreadyBound || writing || lastPersisted.current === signature) return
+
+          writing = true
+          void api(`/projects/${project.id}/binding`, {
+            method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(binding),
+          }).then(async (json) => {
+            if (disposed) return
+            lastPersisted.current = signature
+            setState({ status: 'bound', binding: json.project?.binding ?? binding, error: null })
+            await onPersisted?.()
+          }).catch((error) => {
+            if (!disposed) setState({ status: 'error', binding, error: String(error?.message ?? error) })
+          }).finally(() => { writing = false })
+        }
+
+        const stopSessions = sessions.list.subscribe(reconcile)
+        const stopWorkspaces = workspaces.list.subscribe(reconcile)
+        reconcile()
+        return () => {
+          disposed = true
+          stopWorkspaces()
+          stopSessions()
+        }
+      }, [project?.id, project?.binding?.workspaceId, project?.binding?.workspacePath, project?.binding?.sessionId, sessions, workspaces, onPersisted])
+
+      return state
+    }
+
     function useOverview(projectId) {
       const [state, setState] = React.useState({ status: 'loading', data: null, error: null })
       const load = React.useCallback(async () => {
@@ -207,7 +315,7 @@ window.__ModuleLoader__.load({
             h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: COLORS.muted } }, '项目名',
               h('input', {
                 value: title, onChange: event => setTitle(event.target.value),
-                placeholder: '例如：都市悬疑短剧 / 长篇小说',
+                placeholder: '例如：长篇悬疑小说',
                 style: { width: 260, fontSize: 13, padding: '6px 10px', borderRadius: 6, border: '1px solid ' + COLORS.border, background: 'transparent', color: COLORS.text },
               })
             ),
@@ -628,8 +736,7 @@ window.__ModuleLoader__.load({
                 ))
               )
             )
-          : null,
-        h(AssetsPanel, { project, onChanged: reload })
+          : null
       )
     }
 
@@ -697,54 +804,331 @@ window.__ModuleLoader__.load({
 
     /* ------------------------------------------------------------ 页面 */
 
-    function Page() {
-      const [state, reload] = useProjects()
-      const [tab, setTab] = React.useState('projects')
-      const [selectedId, setSelectedId] = React.useState(null)
-      const selected = state.projects.find(project => project.id === selectedId) ?? null
-
-      const tabs = [
-        { id: 'projects', label: '项目总览' },
-        { id: 'novel', label: '小说' },
-        { id: 'drama', label: '短剧 / 漫剧' },
-      ]
-
-      return h('div', {
+    function NavButton(props) {
+      return h('button', {
+        onClick: props.onClick,
         style: {
-          padding: '22px 26px 40px', maxWidth: 1000, color: COLORS.text,
-          fontFamily: 'var(--dsh-font-family-base, system-ui, -apple-system, "Segoe UI", sans-serif)',
+          width: '100%', display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left',
+          border: 'none', borderRadius: 9, padding: '9px 11px', cursor: 'pointer',
+          background: props.active ? COLORS.accentSoft : 'transparent',
+          color: props.active ? COLORS.accentStrong : COLORS.text,
+          fontSize: 12.5, fontWeight: props.active ? 650 : 500,
         },
       },
-        h('div', { style: { marginBottom: 16 } },
-          h('h1', { style: { fontSize: 22, margin: '0 0 4px', fontWeight: 600 } }, '文娱工作台 · Ent Studio'),
-          h('div', { style: { fontSize: 12, color: COLORS.muted } }, '小说 / 短剧 / 漫剧的全链条生产工作台（P3：编辑、diff、审阅、资产）')
+        h('span', { style: { width: 7, height: 7, borderRadius: 99, background: props.active ? COLORS.accent : COLORS.border } }),
+        props.children
+      )
+    }
+
+    function ProjectRail(props) {
+      const [title, setTitle] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [message, setMessage] = React.useState(null)
+
+      async function createProject() {
+        if (!title.trim() || busy) return
+        setBusy(true); setMessage(null)
+        try {
+          const json = await api('/projects', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ title: title.trim(), type: 'novel' }),
+          })
+          setTitle('')
+          await props.reload()
+          await props.onSelect(json.project.id)
+        } catch (error) {
+          setMessage(String(error?.message ?? error))
+        } finally { setBusy(false) }
+      }
+
+      const nav = [
+        { id: 'dashboard', label: '项目驾驶舱' },
+        { id: 'novel', label: '小说创作' },
+        { id: 'skills', label: '官方技能' },
+      ]
+
+      return h('aside', {
+        style: {
+          minWidth: 0, borderRight: '1px solid ' + COLORS.border, padding: '18px 14px',
+          background: COLORS.surfaceWarm, overflowY: 'auto',
+        },
+      },
+        h('div', { style: { fontSize: 10, letterSpacing: '0.14em', color: COLORS.muted, margin: '2px 9px 8px', fontWeight: 700 } }, '工作区'),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+          nav.map(item => h(NavButton, { key: item.id, active: props.tab === item.id, onClick: () => props.onTab(item.id) }, item.label))
         ),
-        h('div', { style: { display: 'flex', gap: 6, borderBottom: '1px solid ' + COLORS.border, marginBottom: 16 } },
-          tabs.map(item => h('button', {
-            key: item.id, onClick: () => setTab(item.id),
+        h('div', { style: { height: 1, background: COLORS.border, margin: '16px 8px' } }),
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 8px 9px' } },
+          h('span', { style: { fontSize: 10, letterSpacing: '0.14em', color: COLORS.muted, fontWeight: 700 } }, '小说项目'),
+          h('span', { style: { fontSize: 10, color: COLORS.muted } }, props.state.projects.length)
+        ),
+        props.state.status === 'error'
+          ? h('div', { style: { fontSize: 11, color: COLORS.danger, padding: 8 } }, props.state.error)
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              props.state.projects.filter(project => project.type === 'novel').map(project => h('button', {
+                key: project.id, onClick: () => props.onSelect(project.id),
+                style: {
+                  border: '1px solid ' + (props.selectedId === project.id ? 'rgba(232,111,36,.35)' : 'transparent'),
+                  background: props.selectedId === project.id ? 'rgba(255,255,255,.72)' : 'transparent',
+                  color: COLORS.text, borderRadius: 9, padding: '9px 10px', textAlign: 'left', cursor: 'pointer',
+                },
+              },
+                h('div', { style: { fontSize: 12.5, fontWeight: 620, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, project.title),
+                h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 3 } }, String(project.updatedAt).replace('T', ' ').slice(0, 16))
+              )),
+              props.state.status === 'ready' && props.state.projects.length === 0
+                ? h('div', { style: { padding: '8px 9px 12px', fontSize: 11, lineHeight: 1.6, color: COLORS.muted } }, '还没有项目。先在下方创建第一部小说。')
+                : null
+            ),
+        h('div', { style: { marginTop: 14, padding: 10, borderRadius: 11, border: '1px solid ' + COLORS.border, background: 'rgba(255,255,255,.54)' } },
+          h('div', { style: { fontSize: 11, fontWeight: 650, marginBottom: 7 } }, '新建小说'),
+          h('input', {
+            value: title, onChange: event => setTitle(event.target.value),
+            onKeyDown: event => { if (event.key === 'Enter') void createProject() },
+            placeholder: '输入作品名',
             style: {
-              fontSize: 13, padding: '7px 12px', border: 'none', background: 'transparent',
-              color: tab === item.id ? COLORS.text : COLORS.muted,
-              borderBottom: '2px solid ' + (tab === item.id ? COLORS.accent : 'transparent'),
-              cursor: 'pointer', marginBottom: -1,
+              width: '100%', boxSizing: 'border-box', border: '1px solid ' + COLORS.border,
+              background: COLORS.surface, color: COLORS.text, borderRadius: 7, padding: '7px 9px', fontSize: 12,
             },
-          }, item.label))
+          }),
+          h('button', {
+            onClick: createProject, disabled: busy || !title.trim(),
+            style: {
+              width: '100%', marginTop: 7, border: 'none', borderRadius: 7, padding: '7px 9px',
+              background: COLORS.accent, color: '#fff', fontSize: 11.5, fontWeight: 650,
+              cursor: busy || !title.trim() ? 'default' : 'pointer', opacity: busy || !title.trim() ? .5 : 1,
+            },
+          }, busy ? '创建中…' : '创建小说项目'),
+          message ? h('div', { style: { color: COLORS.danger, fontSize: 10.5, marginTop: 6 } }, message) : null
+        )
+      )
+    }
+
+    function Metric(props) {
+      return h('div', {
+        style: {
+          minWidth: 0, padding: '14px 15px', borderRadius: 12, border: '1px solid ' + COLORS.border,
+          background: COLORS.surface,
+        },
+      },
+        h('div', { style: { fontSize: 23, fontFamily: 'Georgia, "Noto Serif SC", serif', color: COLORS.ink, lineHeight: 1 } }, props.value),
+        h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 7, letterSpacing: '.04em' } }, props.label)
+      )
+    }
+
+    function ProjectDashboard(props) {
+      const [state] = useOverview(props.project?.id)
+      if (!props.project) {
+        return h('div', { style: { maxWidth: 720, margin: '9vh auto 0', padding: '0 28px' } },
+          h('div', { style: { fontSize: 11, color: COLORS.accentStrong, letterSpacing: '.18em', fontWeight: 750, marginBottom: 14 } }, 'FIRST STORY'),
+          h('h1', { style: { margin: 0, fontFamily: 'Georgia, "Noto Serif SC", serif', fontSize: 36, lineHeight: 1.2, fontWeight: 580, color: COLORS.ink } }, '从一部真正完成的小说开始'),
+          h('p', { style: { maxWidth: 560, fontSize: 14, lineHeight: 1.85, color: COLORS.muted, margin: '18px 0 0' } }, '在左侧创建小说项目。橙果AI会把项目、Agent 会话、设定、候选稿与正式章节组织在同一个工作区中；当前阶段不会显示无关的图片和视频功能。'),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginTop: 30 } },
+            ['建立作品与人物', '让 Agent 生成候选', '审阅后采纳正文'].map((text, index) => h('div', { key: text, style: { borderTop: '2px solid ' + (index === 0 ? COLORS.accent : COLORS.border), paddingTop: 10, fontSize: 11.5, color: COLORS.muted } },
+              h('span', { style: { color: COLORS.accentStrong, marginRight: 7, fontWeight: 700 } }, `0${index + 1}`), text
+            ))
+          )
+        )
+      }
+
+      const data = state.data
+      const chapters = data?.chapters ?? []
+      const pending = data?.pendingCandidates ?? 0
+      const reviews = data?.reviews ?? []
+      const stages = [
+        { label: '立项', done: true },
+        { label: '人物与设定', done: Boolean(data?.planning?.characters || data?.planning?.world) },
+        { label: '大纲', done: Boolean(data?.planning?.outline) },
+        { label: '章节与审阅', done: chapters.length > 0 || pending > 0 },
+      ]
+      const nextStep = pending > 0
+        ? `有 ${pending} 份候选稿等待审阅`
+        : chapters.length === 0
+          ? '下一步：在橙果AI会话中完成设定、大纲并生成第一章候选稿'
+          : '下一步：让 Agent 基于已采纳正文继续创作'
+
+      return h('div', { style: { maxWidth: 920, margin: '0 auto', padding: '28px 30px 48px' } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 20, alignItems: 'flex-start' } },
+          h('div', null,
+            h('div', { style: { fontSize: 10.5, color: COLORS.accentStrong, letterSpacing: '.15em', fontWeight: 750, marginBottom: 8 } }, 'NOVEL PROJECT'),
+            h('h1', { style: { margin: 0, color: COLORS.ink, fontFamily: 'Georgia, "Noto Serif SC", serif', fontWeight: 580, fontSize: 30 } }, props.project.title),
+            h('div', { style: { marginTop: 7, fontSize: 11, color: COLORS.muted } }, `${props.project.id} · 更新于 ${String(props.project.updatedAt).replace('T', ' ').slice(0, 19)}`)
+          ),
+          h('span', { style: { border: '1px solid rgba(232,111,36,.3)', borderRadius: 999, padding: '5px 10px', color: COLORS.accentStrong, background: COLORS.accentSoft, fontSize: 10.5, fontWeight: 700 } }, '小说 · 进行中')
         ),
-        tab === 'projects'
-          ? h(ProjectOverview, { state, reload, selectedId, onSelect: id => setSelectedId(id) })
-          : tab === 'novel'
-            ? h(NovelWorkbench, { project: selected })
-            : h(DramaWorkbench, { project: selected })
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 11, marginTop: 24 } },
+          h(Metric, { value: chapters.length, label: '已采纳章节' }),
+          h(Metric, { value: pending, label: '待审候选稿' }),
+          h(Metric, { value: reviews.length, label: '审校记录' })
+        ),
+        state.status === 'error' ? h(Feedback, { message: '项目读取失败：' + state.error }) : null,
+        h('section', { style: { marginTop: 25, border: '1px solid ' + COLORS.border, background: COLORS.surface, borderRadius: 14, padding: 20 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 } },
+            h('div', null,
+              h('div', { style: { fontSize: 13.5, fontWeight: 700, color: COLORS.ink } }, 'Agent 协作入口'),
+              h('div', { style: { fontSize: 11.5, color: COLORS.muted, marginTop: 5, lineHeight: 1.6 } }, nextStep)
+            ),
+            h(Button, { primary: true, onClick: () => props.onNavigate('novel') }, pending > 0 ? '去审阅候选' : '打开小说工作台')
+          ),
+          h('div', { style: { marginTop: 18, display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 7 } },
+            stages.map(stage => h('div', { key: stage.label, style: { borderTop: '3px solid ' + (stage.done ? COLORS.accent : COLORS.border), padding: '8px 2px 0', fontSize: 10.5, color: stage.done ? COLORS.text : COLORS.muted } }, stage.label))
+          )
+        ),
+        h('section', { style: { marginTop: 16 } },
+          h(SectionTitle, { title: '最近章节', actions: h(Button, { onClick: () => props.onNavigate('novel') }, '查看全部') }),
+          chapters.length === 0
+            ? h('div', { style: { border: '1px dashed ' + COLORS.border, borderRadius: 12, padding: 24, color: COLORS.muted, fontSize: 12 } }, '尚无正式章节。Agent 产出的内容先进入候选区，只有你采纳后才成为正式稿。')
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7 } }, chapters.slice(-5).reverse().map(chapter => h('div', { key: chapter.name, style: { display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid ' + COLORS.border, padding: '9px 3px', fontSize: 12 } },
+                h('span', { style: { fontWeight: 620 } }, chapter.name),
+                h('span', { style: { color: COLORS.muted } }, `${chapter.bytes} 字节 · ${String(chapter.updatedAt).replace('T', ' ').slice(0, 16)}`)
+              )))
+        )
+      )
+    }
+
+    function SkillCatalog(props) {
+      const skills = props.bootstrap?.officialSkills ?? []
+      return h('div', { style: { maxWidth: 900, margin: '0 auto', padding: '30px 30px 48px' } },
+        h('div', { style: { fontSize: 10.5, color: COLORS.accentStrong, letterSpacing: '.16em', fontWeight: 750 } }, 'OFFICIAL SKILLS'),
+        h('h1', { style: { fontFamily: 'Georgia, "Noto Serif SC", serif', color: COLORS.ink, fontWeight: 580, margin: '8px 0 6px', fontSize: 29 } }, '橙果AI官方技能'),
+        h('p', { style: { margin: 0, color: COLORS.muted, fontSize: 12, lineHeight: 1.7 } }, '这里只展示由橙果AI维护并随产品发布的能力。完整技能正文按需加载，不会全部塞进每轮上下文。'),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12, marginTop: 24 } },
+          skills.map(skill => h('article', { key: skill.id, style: { minHeight: 142, border: '1px solid ' + COLORS.border, borderRadius: 14, background: COLORS.surface, padding: 17, display: 'flex', flexDirection: 'column' } },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+              h('span', { style: { fontSize: 10, color: COLORS.accentStrong, letterSpacing: '.08em', fontWeight: 720 } }, skill.category),
+              h('span', { style: { fontSize: 9.5, padding: '3px 7px', borderRadius: 99, background: skill.stage === 'available' ? 'rgba(45,135,85,.1)' : COLORS.codeBg, color: skill.stage === 'available' ? COLORS.success : COLORS.muted } }, skill.stage === 'available' ? '已内置' : '后续开放')
+            ),
+            h('div', { style: { fontSize: 15, fontWeight: 700, color: COLORS.ink, marginTop: 13 } }, skill.name),
+            h('div', { style: { fontSize: 11.5, color: COLORS.muted, lineHeight: 1.65, marginTop: 7 } }, skill.description),
+            h('div', { style: { marginTop: 'auto', paddingTop: 13, fontFamily: 'ui-monospace, monospace', fontSize: 9.5, color: COLORS.muted } }, skill.id)
+          ))
+        )
+      )
+    }
+
+    function ContextRail(props) {
+      const bootstrap = props.bootstrap
+      const gateway = bootstrap?.gateway
+      const binding = props.hostBinding?.binding ?? props.project?.binding
+      const valueRow = (label, value) => h('div', { style: { display: 'grid', gridTemplateColumns: '78px minmax(0,1fr)', gap: 8, fontSize: 10.5, lineHeight: 1.5 } },
+        h('span', { style: { color: COLORS.muted } }, label),
+        h('span', { style: { color: COLORS.text, wordBreak: 'break-all' } }, value || '未绑定')
+      )
+      return h('aside', { style: { borderLeft: '1px solid ' + COLORS.border, padding: '20px 16px', background: COLORS.surface, overflowY: 'auto' } },
+        h('div', { style: { fontSize: 10, letterSpacing: '.14em', color: COLORS.muted, fontWeight: 750, marginBottom: 10 } }, '运行状态'),
+        h('div', { style: { border: '1px solid ' + COLORS.border, borderRadius: 12, padding: 13 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 650 } },
+            h('span', { style: { width: 8, height: 8, borderRadius: 99, background: gateway?.configured ? COLORS.success : '#d28b36', boxShadow: `0 0 0 3px ${gateway?.configured ? 'rgba(30,132,73,.12)' : 'rgba(210,139,54,.13)'}` } }),
+            gateway?.label ?? '正在检查服务'
+          ),
+          h('div', { style: { fontSize: 10.5, color: COLORS.muted, marginTop: 7, lineHeight: 1.55 } }, '托管模式 · 普通用户不可修改 Base URL。')
+        ),
+        h('div', { style: { fontSize: 10, letterSpacing: '.14em', color: COLORS.muted, fontWeight: 750, margin: '22px 0 10px' } }, '当前项目'),
+        props.project
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              valueRow('项目', props.project.title),
+              valueRow('类型', '小说'),
+              valueRow('网关', props.project.gatewayMode === 'customer' ? '企业自有网关' : '橙果AI托管'),
+              valueRow('Workspace', binding?.workspaceId || binding?.workspacePath),
+              valueRow('Session', binding?.sessionId),
+              props.hostBinding?.status === 'loading' ? valueRow('宿主绑定', '正在读取宿主状态') : null,
+              props.hostBinding?.status === 'waiting' ? valueRow('宿主绑定', '等待主会话') : null,
+              props.hostBinding?.status === 'binding' ? valueRow('宿主绑定', '正在保存') : null,
+              props.hostBinding?.status === 'error' ? valueRow('宿主绑定', '失败：' + props.hostBinding.error) : null,
+              binding?.boundAt ? valueRow('绑定时间', String(binding.boundAt).replace('T', ' ').slice(0, 19)) : null
+            )
+          : h('div', { style: { color: COLORS.muted, fontSize: 11.5, lineHeight: 1.6 } }, '尚未选择项目。'),
+        h('div', { style: { fontSize: 10, letterSpacing: '.14em', color: COLORS.muted, fontWeight: 750, margin: '22px 0 10px' } }, '本阶段边界'),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: COLORS.muted, fontSize: 10.5, lineHeight: 1.5 } },
+          h('div', null, '• 只开放小说项目'),
+          h('div', null, '• 不显示生图与视频入口'),
+          h('div', null, '• Agent 产物先进入候选区'),
+          h('div', null, '• 未连接时不伪造成功数据')
+        ),
+        h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + COLORS.border, fontSize: 9.5, color: COLORS.muted, lineHeight: 1.6 } },
+          h('div', { style: { color: COLORS.text, fontWeight: 650 } }, bootstrap?.product?.name ?? '橙果AI'),
+          h('div', null, bootstrap?.product?.attribution ?? '基于 DeepSeek Harness 构建'),
+          h('div', null, bootstrap?.upstream?.ref ?? '')
+        )
+      )
+    }
+
+    function Page(props) {
+      const [projectsState, reloadProjects] = useProjects()
+      const [bootstrapState, reloadBootstrap] = useBootstrap()
+      const [tab, setTab] = React.useState('dashboard')
+      const [selectedId, setSelectedId] = React.useState(null)
+
+      React.useEffect(() => {
+        const activeId = bootstrapState.data?.activeProject?.projectId
+        if (!selectedId && activeId && projectsState.projects.some(project => project.id === activeId)) setSelectedId(activeId)
+      }, [bootstrapState.data, projectsState.projects, selectedId])
+
+      const selected = projectsState.projects.find(project => project.id === selectedId) ?? null
+      const hostBinding = useHostProjectBinding(selected, props.sessions, props.workspaces, reloadProjects)
+
+      async function selectProject(id) {
+        setSelectedId(id)
+        try {
+          await api('/active-project', {
+            method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ projectId: id }),
+          })
+          await reloadBootstrap()
+        } catch { /* 选择仍可在当前视图生效；右侧状态会保持真实服务结果 */ }
+      }
+
+      const gateway = bootstrapState.data?.gateway
+      return h('div', {
+        style: {
+          height: '100%', minHeight: 'calc(100vh - 44px)', display: 'flex', flexDirection: 'column',
+          color: COLORS.text, background: 'linear-gradient(135deg, #fffdf9 0%, #fffaf3 46%, #f7f2eb 100%)',
+          fontFamily: '"Microsoft YaHei UI", "Noto Sans SC", sans-serif', overflow: 'hidden',
+        },
+      },
+        h('header', { style: { height: 54, flex: '0 0 54px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20, padding: '0 17px', borderBottom: '1px solid ' + COLORS.border, background: 'rgba(255,253,249,.88)', backdropFilter: 'blur(16px)' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+            h('div', { style: { width: 29, height: 29, borderRadius: 10, background: 'linear-gradient(145deg,#ff9b40,#df5b19)', display: 'grid', placeItems: 'center', color: '#fff8ef', fontFamily: 'Georgia, serif', fontWeight: 800, boxShadow: '0 5px 16px rgba(206,84,20,.22)' } }, '橙'),
+            h('div', null,
+              h('div', { style: { fontSize: 14, color: COLORS.ink, fontWeight: 750, letterSpacing: '.02em' } }, '橙果AI'),
+              h('div', { style: { fontSize: 9, color: COLORS.muted, letterSpacing: '.06em' } }, 'AGENTIC STORY STUDIO')
+            )
+          ),
+          h('div', { style: { minWidth: 0, textAlign: 'center', fontSize: 11.5, color: selected ? COLORS.text : COLORS.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, selected ? selected.title : '选择或创建一个小说项目'),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, color: gateway?.configured ? COLORS.success : COLORS.muted, fontSize: 10.5 } },
+            h('span', { style: { width: 7, height: 7, borderRadius: 99, background: gateway?.configured ? COLORS.success : '#d28b36' } }),
+            gateway?.configured ? '托管服务已配置' : '服务未连接'
+          )
+        ),
+        h('div', { style: { minHeight: 0, flex: 1, display: 'grid', gridTemplateColumns: 'minmax(220px, 250px) minmax(520px, 1fr) minmax(250px, 292px)' } },
+          h(ProjectRail, { state: projectsState, reload: reloadProjects, selectedId, onSelect: selectProject, tab, onTab: setTab }),
+          h('main', { style: { minWidth: 0, overflowY: 'auto', background: 'rgba(255,255,255,.28)' } },
+            tab === 'dashboard'
+              ? h(ProjectDashboard, { project: selected, onNavigate: setTab })
+              : tab === 'novel'
+                ? h('div', { style: { maxWidth: 960, margin: '0 auto', padding: '26px 28px 48px' } }, h(NovelWorkbench, { project: selected }))
+                : h(SkillCatalog, { bootstrap: bootstrapState.data })
+          ),
+          h(ContextRail, { project: selected, bootstrap: bootstrapState.data, hostBinding })
+        )
       )
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'sessions', 'workspaces'],
       apply(ctx) {
+        const sessions = ctx.get('sessions')
+        const workspaces = ctx.get('workspaces')
+        const ProductPage = () => h(Page, { sessions, workspaces })
+        ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
+          name: 'sidebar.brand.mark', id: 'chengguo-brand-mark',
+        }, ProductBrandMark))
+        ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
+          name: 'sidebar.brand.name', id: 'chengguo-brand-name',
+        }, ProductBrandName))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: PANEL_LABEL,
         }, EntIcon))
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, Page))
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, ProductPage))
       },
     }
   },

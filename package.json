@@ -3,7 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "基于 DeepSeek Harness 的文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）",
+  "description": "橙果AI：基于 DeepSeek Harness 构建的文娱垂直 Agent 桌面产品",
+  "scripts": {
+    "check": "node scripts/check.mjs && node scripts/verify-product.mjs",
+    "check:prototype": "node scripts/check.mjs",
+    "check:product": "node scripts/verify-product.mjs"
+  },
   "workspaces": [
     "packages/*"
   ],

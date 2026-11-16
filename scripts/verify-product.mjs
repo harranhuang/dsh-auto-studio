@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  GATEWAY_CONTRACT,
+  OFFICIAL_SKILLS,
+  PRODUCT,
+  UPSTREAM_BASELINE,
+} from '../packages/ent-bundle/product.js'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+assert(PRODUCT.name === '橙果AI', 'product name drifted')
+assert(PRODUCT.attribution === '基于 DeepSeek Harness 构建', 'attribution drifted')
+assert(UPSTREAM_BASELINE.ref === 'dsh-v0.2.2-rc.3', 'upstream ref drifted')
+assert(/^[a-f0-9]{40}$/.test(UPSTREAM_BASELINE.commit), 'upstream commit must be immutable')
+assert(/^https:\/\/codeload\.github\.com\//.test(UPSTREAM_BASELINE.sourceArchiveUrl), 'upstream source archive URL missing')
+assert(/^[a-f0-9]{64}$/.test(UPSTREAM_BASELINE.sourceArchiveSha256), 'upstream source archive hash must be immutable')
+assert(GATEWAY_CONTRACT.defaultMode === 'managed', 'default gateway must be managed')
+assert(GATEWAY_CONTRACT.managed.upstreamBaseUrl === 'https://api.tokence.co', 'managed upstream drifted')
+assert(GATEWAY_CONTRACT.managed.userEditable === false, 'managed gateway must not be user editable')
+assert(GATEWAY_CONTRACT.customer.adminGrantRequired === true, 'customer gateway must require admin grant')
+assert(OFFICIAL_SKILLS.some(skill => skill.id === 'novel-chapter' && skill.stage === 'available'), 'novel skill missing')
+
+const bundlePackage = JSON.parse(await readFile(path.join(root, 'packages', 'ent-bundle', 'package.json'), 'utf8'))
+assert(bundlePackage.files.includes('product.js'), 'product contract is not included in the bundle')
+assert(bundlePackage.engines.dsh.includes('0.2.2-rc.3'), 'bundle dsh engine does not include pinned baseline')
+
+const brandScript = await readFile(path.join(root, 'scripts', 'apply-upstream-brand.mjs'), 'utf8')
+for (const required of [
+  'apps/web/public/manifest.webmanifest', 'scripts/client-build-environment.ts',
+  'packages/client/locale/src/locales/',
+  'apps/desktop/src/main.ts', 'apps/desktop/src/locale.ts',
+  'apps/desktop/scripts/desktop-package-environment.mjs', 'chengguo-tray.ico',
+  'packages/product/ent-bundle', 'packages/util/official-bundles/src/bundles.ts',
+  'apps/cli/package.json', 'apps/desktop/scripts/package-target.ts',
+  'apps/desktop/scripts/dev.ts', 'tsdown.config.ts',
+]) assert(brandScript.includes(required), `white-label patch missing ${required}`)
+for (const asset of ['chengguo-icon.svg', 'chengguo-icon.png', 'chengguo-icon-180.png', 'chengguo-icon-192.png', 'chengguo-icon-512.png', 'chengguo-tray.ico']) {
+  await readFile(path.join(root, 'product', 'brand', asset))
+}
+
+const readme = await readFile(path.join(root, 'README.md'), 'utf8')
+for (const value of [PRODUCT.name, PRODUCT.attribution, UPSTREAM_BASELINE.ref, GATEWAY_CONTRACT.managed.upstreamBaseUrl]) {
+  assert(readme.includes(value), `README missing ${value}`)
+}
+
+console.log('ok: product identity')
+console.log('ok: immutable upstream baseline')
+console.log('ok: managed/customer gateway contract')
+console.log('ok: official skill catalog')
+console.log('ok: repeatable desktop white-label patch + brand assets')
+

@@ -1,10 +1,8 @@
-# dsh-auto-studio · 文娱垂直 Agent 项目资料
+# 橙果AI · 文娱垂直 Agent 项目资料
 
-> 目标：基于 DeepSeek Harness（DSH）做一个**小说 + 短剧/漫剧全链条**的垂直工作台。
+> 目标：基于 DeepSeek Harness（DSH）构建一个**小说先行、AI 漫剧随后**的付费文娱垂直 Agent 桌面产品。
 >
-> 本目录是阶段成果，不含可运行代码（按你的要求"先不动手"）。下一阶段从这里开始。
->
-> 项目唯一入口是根 [README.md](../README.md)；本目录是详细参考资料。
+> 项目唯一规范入口是根 [README.md](../README.md)；本目录保存研究、对齐与实施参考。旧文档中的阶段名、产品名或范围若与根 README 冲突，一律以根 README 为准。
 
 ## 文档
 
@@ -14,34 +12,35 @@
 | [02-product-blueprint.zh.md](./02-product-blueprint.zh.md) | 小说 + 短剧/漫剧全链条的产品蓝图、完整功能清单、MVP 范围、数据模型、里程碑、评测与风险 | 决定"做什么、先做什么" |
 | [03-dev-env-and-windows.zh.md](./03-dev-env-and-windows.zh.md) | macOS 开发环境、与日常 DSH 的隔离方案、Windows 目标策略、版本升级与打包 | 决定"怎么安全地开发" |
 | [04-windows-smoke.md](./04-windows-smoke.md) | Windows 办公室电脑的安装/冒烟/回滚清单 | 交付前真机验收 |
+| [05-product-alignment-and-ui-direction.zh.md](./05-product-alignment-and-ui-direction.zh.md) | 第二轮需求对齐、参考工作台取舍、桌面端与管理员后台方向、JSON/CSV 结论 | 解释当前产品决策和界面方向 |
+| [06-p0-implementation-log.zh.md](./06-p0-implementation-log.zh.md) | P0 已完成项、自动校验证据、真机待办与环境约束 | 跟踪当前实施进度 |
 
 ## 三句话结论
 
-1. **九个参考项目全部是插件层（L1），没有任何一个改 DSH 内核**；最重的 `dsh-univer-office`（156 MB，含 Rust binding）也只是插件。
-2. **你的产品不需要"研究员层"二开**：一个 bundle + 工具 + 工作台 + preset + 技能 + 数据模型即可；深度在领域建模与质量门，不在平台层级。
-3. **开发不会破坏当前 DSH**：源码 clone + 独立 `DSH_HOME` + 独立 profile；只要不动 `/Applications/DeepSeek Harness.app`、不把开发插件装进 `desktop` profile 即可。
+1. **不照抄单个参考项目**：用 `ai-drama` 的生产系统感、`super-novel/novelforge` 的小说审阅、`media-studio` 的资产关系和 `dshmarket` 的目录体验组合出橙果AI。
+2. **Agent 是主脑，工作台是可视控制面**：核心竞争力是官方 Skills、MCP、Subagents、领域数据与端到端执行，不是堆页面或再做一个 Chat Bot。
+3. **开发顺序严格服从阶段门**：先完成白标产品骨架和小说闭环，再建设卡密/后台，小说验收后才进入 AI 漫剧的分镜、图像与视频链路。
 
-## 快速校验清单
+## P0 开始前校验
 
-- [ ] 安装 Node ≥ 24.9（当前 `node -v` 是 20，不够）
-- [ ] `corepack enable && corepack prepare pnpm@11.28.5 --activate`
-- [ ] `git clone` DSH 并 `git checkout dsh-v0.2.2-rc.2`（与桌面运行时同版本）
-- [ ] `pnpm install && pnpm run build`
-- [ ] `export DSH_HOME=~/dsh-dev/home`，写 `.env` 的 `DEEPSEEK_API_KEY`
-- [ ] `DSH_HOME=... pnpm run dev:web --no-open --port 3081`
-- [ ] 产品 bundle 安装到 dev profile，日常 DSH 不动
+- [ ] 重新确认 DeepSeek Harness 当前可用的桌面基线版本、源码 tag/commit 和许可文件，不沿用旧文档中的版本假设；
+- [ ] 以该基线仓库的 `packageManager`、`engines` 和构建文档确定 Node/pnpm 版本；
+- [ ] 使用独立开发目录、`DSH_HOME` 和 profile，不覆盖日常使用的正式应用；
+- [ ] 盘点现有半成品代码并按“保留 / 重构 / 删除 / 待验证”登记；
+- [ ] 先跑通未修改基线，再做橙果AI白标改造和三栏工作台骨架；
+- [ ] API Key 只通过本地秘密配置或云端注入，不写进仓库、安装包和文档。
 
 ## 参考材料说明
 
-- 拆解用的原始包在 `/tmp/dsh-research/`（tarball、解包目录、指纹脚本），属于临时副本，可随时删除。
+- 旧研究中的临时 tarball、解包目录和指纹脚本不是仓库正式依赖；实现前应重新验证上游版本。
 - 版本口径：2026-11-12 拉取的 npm / GitHub 当前发布包；数字随上游迭代会变化。
 - 外部链接与文章均为参考资料；具体实现以你安装的 DSH 版本与官方文档为准。
 
-## 下一阶段（建议）
+## 下一阶段（以根 README 为准）
 
-1. 先做 **P0 骨架**：`ent-bundle`（host + client + patch）+ 3 个页面 + 项目数据模型；
-2. 再做 **P1 小说闭环**（人物/设定/章纲/草稿/候选/采纳/导出）；
-3. 然后 **P2 短剧闭环**（分集大纲/剧本/分镜表/提示词导出）；
-4. 生成、剪辑、多用户、白标依次后置。
+1. **P0**：接管现有代码，完成橙果AI白标产品壳、真实项目骨架和三栏专业工作台；
+2. **P1**：完成小说 Agent、官方小说技能包、候选审阅/采纳和导出闭环；
+3. **P2**：完成云端控制面、卡密、管理员后台与企业自有网关授权；
+4. 小说验收后再进入 **P3–P6 AI 漫剧链路**。
 
-> 本目录尚未初始化为 git 仓库；建议先 `git init`，把 `docs/` 与后续 `packages/` 一起管理。
+> 测试默认使用 mock、录制响应和短上下文；真实文本/图像/视频调用只在阶段验收运行最少样本，并记录 Token 与生成费用。

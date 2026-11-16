@@ -1,11 +1,11 @@
 /**
- * ent-bundle：Host 半（P7）。
+ * ent-bundle：橙果AI Host 半（P0）。
  *
  * 职责：
  *   1. 工作台 HTTP 路由（项目/文档/候选稿/资产/任务/质量/导出）；
  *   2. 把随包技能同步到 $DSH_HOME/skills；
  *   3. 业务工具不在这里注册——它们在 preset 作用域的 ./preset.js 里，
- *      只有选择「文娱工作台」预设的会话才看得到 ent_* 工具。
+ *      只有选择「橙果AI」预设的会话才看得到当前阶段允许的 ent_* 工具。
  */
 import { cp, mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   acceptCandidate,
+  bindProjectContext,
   createProject,
   exportNovel,
   exportStoryboardCsv,
@@ -31,6 +32,8 @@ import {
   rejectCandidate,
   saveCandidate,
   saveChapter,
+  getActiveProject,
+  setActiveProject,
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
@@ -42,6 +45,7 @@ import {
   retryGenerationTask,
   startGenerationTask,
 } from './lib/tasks.js'
+import { GATEWAY_CONTRACT, OFFICIAL_SKILLS, PRODUCT, UPSTREAM_BASELINE } from './product.js'
 
 export const name = 'ent-bundle'
 
@@ -79,12 +83,23 @@ async function syncBundledSkills(ctx) {
     const dshHome = process.env.DSH_HOME ?? path.join(homedir(), '.dsh')
     const targetRoot = path.join(dshHome, 'skills')
     await mkdir(targetRoot, { recursive: true })
-    for (const name of ['novel-chapter', 'drama-storyboard', 'consistency-check']) {
+    for (const name of OFFICIAL_SKILLS.filter(skill => skill.stage === 'available').map(skill => skill.id)) {
       await cp(path.join(SKILLS_DIR, name), path.join(targetRoot, name), { recursive: true, force: true })
     }
     ctx.logger?.info?.('[ent-bundle] skills synced to ' + targetRoot)
   } catch (error) {
     ctx.logger?.warn?.(`[ent-bundle] skill sync failed: ${error?.message ?? error}`)
+  }
+}
+
+function gatewayStatus() {
+  const configured = Boolean(process.env.CHENGGUO_CLOUD_BASE_URL)
+  return {
+    mode: GATEWAY_CONTRACT.defaultMode,
+    configured,
+    connectionState: configured ? 'configured' : 'unconfigured',
+    label: configured ? '托管服务已配置' : '服务未连接',
+    customerGatewayAllowed: false,
   }
 }
 
@@ -107,7 +122,42 @@ export function apply(ctx) {
         }
 
         if (parts.length === 1 && parts[0] === 'ping') {
-          sendJson(res, 200, { ok: true, service: 'ent-studio', version: '0.8.0', scope: 'P7', root: projectsRoot(), time: new Date().toISOString() })
+          sendJson(res, 200, { ok: true, service: PRODUCT.id, version: '0.9.0', scope: PRODUCT.stage, root: projectsRoot(), time: new Date().toISOString() })
+          return
+        }
+
+        if (parts.length === 1 && parts[0] === 'bootstrap' && method === 'GET') {
+          sendJson(res, 200, {
+            ok: true,
+            product: PRODUCT,
+            upstream: { ref: UPSTREAM_BASELINE.ref, commit: UPSTREAM_BASELINE.commit },
+            gateway: gatewayStatus(),
+            activeProject: await getActiveProject(),
+            officialSkills: OFFICIAL_SKILLS,
+          })
+          return
+        }
+
+        if (parts.length === 1 && parts[0] === 'active-project') {
+          if (method === 'GET') { sendJson(res, 200, { ok: true, ...(await getActiveProject()) }); return }
+          if (method === 'PUT') {
+            const body = await readJsonBody(req)
+            sendJson(res, 200, { ok: true, ...(await setActiveProject(body.projectId)) })
+            return
+          }
+        }
+
+        if (parts.length === 3 && parts[0] === 'projects' && parts[2] === 'binding' && method === 'PUT') {
+          const body = await readJsonBody(req)
+          sendJson(res, 200, {
+            ok: true,
+            project: await bindProjectContext({
+              projectId: parts[1],
+              workspaceId: body.workspaceId,
+              workspacePath: body.workspacePath,
+              sessionId: body.sessionId,
+            }),
+          })
           return
         }
 
@@ -272,6 +322,6 @@ export function apply(ctx) {
     },
   }), 'ent-studio: /api/ent-studio routes')
 
-  ctx.logger?.info?.('[ent-bundle] ready: routes (tools live in preset scope)')
+  ctx.logger?.info?.(`[ent-bundle] ${PRODUCT.name} ${PRODUCT.stage} ready: routes (tools live in preset scope)`)
   void syncBundledSkills(ctx)
 }

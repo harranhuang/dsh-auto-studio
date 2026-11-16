@@ -1,5 +1,5 @@
 /**
- * ent-bundle：文娱 preset 的伴生插件（P4）。
+ * ent-bundle：橙果AI preset 的伴生插件（P0）。
  *
  * 只把业务工具注册在「文娱工作台」preset 作用域内：其他模式的会话看不到
  * ent_* 工具，减少上下文占用与误用。
@@ -7,9 +7,8 @@
  * 数据/路由仍由 Host 半（index.js）提供；本文件只做工具注册。
  */
 import {
-  DOC_KINDS,
-  PROJECT_TYPES,
   acceptCandidate,
+  bindProjectContext,
   createProject,
   exportNovel,
   exportStoryboardCsv,
@@ -19,6 +18,7 @@ import {
   listProjects,
   listReviews,
   projectOverview,
+  getActiveProject,
   readCandidate,
   readChapter,
   readDoc,
@@ -27,6 +27,7 @@ import {
   saveCandidate,
   saveChapter,
   saveDoc,
+  setActiveProject,
 } from './lib/projects.js'
 import { generateImage, imageProviderStatus } from './lib/images.js'
 import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
@@ -49,26 +50,29 @@ const TEXT_OUTPUT = {
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
 }
 
+const P0_READ_DOC_KINDS = ['world', 'characters', 'outline', 'chapter', 'review']
+const P0_WRITE_DOC_KINDS = ['world', 'characters', 'outline', 'review']
+
 const TOOL_DEFS = [
   {
     name: 'ent_project_create',
-    description: 'Create a novel / short-drama / motion-comic project workspace with its standard directories.',
+    description: 'Create a novel project workspace. P0/P1 expose novels only.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Project title (1..80 characters).' },
-        type: { type: 'string', enum: PROJECT_TYPES, description: 'Project type.' },
+        type: { type: 'string', enum: ['novel'], description: 'Project type; must be novel in P0/P1.' },
       },
       required: ['title', 'type'],
     },
-    async execute(args) { return createProject({ title: args.title, type: args.type }) },
+    async execute(args) { return createProject({ title: args.title, type: 'novel' }) },
   },
   {
     name: 'ent_project_list',
     description: 'List existing entertainment projects in the workspace.',
     parameters: {
       type: 'object',
-      properties: { type: { type: 'string', enum: PROJECT_TYPES, description: 'Optional type filter.' } },
+      properties: { type: { type: 'string', enum: ['novel'], description: 'Optional type filter.' } },
     },
     async execute(args) {
       const projects = await listProjects()
@@ -86,33 +90,70 @@ const TOOL_DEFS = [
     async execute(args) { return projectOverview(args.projectId) },
   },
   {
+    name: 'ent_project_active_get',
+    description: 'Read the active Chengguo AI project shared by the desktop workbench and Agent.',
+    parameters: { type: 'object', properties: {} },
+    async execute() { return getActiveProject() },
+  },
+  {
+    name: 'ent_project_activate',
+    description: 'Set the active project shared by the desktop workbench and Agent.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: { type: 'string' } },
+      required: ['projectId'],
+    },
+    async execute(args) { return setActiveProject(args.projectId) },
+  },
+  {
+    name: 'ent_project_bind_context',
+    description: 'Bind a project to real DSH workspace/session identifiers. Omit unknown fields instead of inventing values.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        workspaceId: { type: 'string' },
+        workspacePath: { type: 'string' },
+        sessionId: { type: 'string' },
+      },
+      required: ['projectId'],
+    },
+    async execute(args) { return bindProjectContext(args) },
+  },
+  {
     name: 'ent_doc_read',
     description: 'Read one structured document of a project (world bible, characters, outline, chapter, episode, storyboard, review).',
     parameters: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
-        kind: { type: 'string', enum: DOC_KINDS },
-        name: { type: 'string', description: 'Document name for chapter/episode/storyboard/review.' },
+        kind: { type: 'string', enum: P0_READ_DOC_KINDS },
+        name: { type: 'string', description: 'Document name for chapter/review.' },
       },
       required: ['projectId', 'kind'],
     },
-    async execute(args) { return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name }) },
+    async execute(args) {
+      if (!P0_READ_DOC_KINDS.includes(args.kind)) throw new Error('document kind is not available in the current product stage')
+      return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name })
+    },
   },
   {
     name: 'ent_doc_save',
-    description: 'Create or replace one structured document in a project. Chapters/episodes are markdown; world/characters/outline/storyboard/review are JSON.',
+    description: 'Create or replace novel planning/review data. Formal chapters are excluded: save a candidate and wait for explicit acceptance.',
     parameters: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
-        kind: { type: 'string', enum: DOC_KINDS },
-        name: { type: 'string' },
-        content: { description: 'Markdown string for chapter/episode; JSON value for others.' },
+        kind: { type: 'string', enum: P0_WRITE_DOC_KINDS },
+        name: { type: 'string', description: 'Required for review documents.' },
+        content: { description: 'Structured JSON value.' },
       },
       required: ['projectId', 'kind', 'content'],
     },
-    async execute(args) { return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content }) },
+    async execute(args) {
+      if (!P0_WRITE_DOC_KINDS.includes(args.kind)) throw new Error('formal chapters must use the candidate acceptance flow')
+      return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content })
+    },
   },
   {
     name: 'ent_chapter_candidate_save',
@@ -355,9 +396,31 @@ const TOOL_DEFS = [
   },
 ]
 
+const P0_TOOL_NAMES = new Set([
+  'ent_project_create',
+  'ent_project_list',
+  'ent_project_overview',
+  'ent_project_active_get',
+  'ent_project_activate',
+  'ent_project_bind_context',
+  'ent_doc_read',
+  'ent_doc_save',
+  'ent_chapter_candidate_save',
+  'ent_chapter_candidates_list',
+  'ent_chapter_candidate_read',
+  'ent_chapter_candidate_accept',
+  'ent_chapter_candidate_reject',
+  'ent_novel_export',
+  'ent_reviews_list',
+  'ent_check_consistency',
+  'ent_chapter_history_list',
+  'ent_chapter_rollback',
+])
+
 export function apply(ctx) {
-  for (const definition of TOOL_DEFS) {
+  const definitions = TOOL_DEFS.filter(definition => P0_TOOL_NAMES.has(definition.name))
+  for (const definition of definitions) {
     ctx.effect(() => ctx.tools.register({ ...definition, output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] preset tools registered: ${TOOL_DEFS.length}`)
+  ctx.logger?.info?.(`[ent-bundle] P0 preset tools registered: ${definitions.length}`)
 }

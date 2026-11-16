@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">橙果AI临时标志</title>
+  <desc id="desc">橙色果实与对话轨迹组成的临时产品标志</desc>
+  <defs>
+    <linearGradient id="fruit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff9a3d"/>
+      <stop offset="1" stop-color="#e85d16"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="#fff8ef"/>
+  <path d="M139 47c17-17 37-18 52-11-8 20-26 31-51 27" fill="#49794b"/>
+  <path d="M127 58c44 0 78 34 78 76 0 47-35 81-83 81-43 0-76-31-76-74 0-48 35-83 81-83Z" fill="url(#fruit)"/>
+  <path d="M84 124c19-16 65-18 91 4-8 37-42 57-78 48 18-3 32-12 41-25-24 8-43 0-54-27Z" fill="#fff8ef" opacity=".94"/>
+  <circle cx="93" cy="101" r="8" fill="#ffd8b0"/>
+</svg>
+

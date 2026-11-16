@@ -24,10 +24,12 @@ import path from 'node:path'
 export const PROJECT_TYPES = ['novel', 'drama', 'comic']
 export const DOC_KINDS = ['world', 'characters', 'outline', 'chapter', 'episode', 'storyboard', 'review']
 export const CANDIDATE_STATUS = ['pending', 'accepted', 'rejected']
+export const GATEWAY_MODES = ['managed', 'customer']
 
 const ID_RE = /^p-[a-z0-9]{8}$/
 const CANDIDATE_RE = /^c-[a-z0-9]{8}$/
 const FILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const CONTEXT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/
 
 export function projectsRoot() {
   return process.env.ENT_STUDIO_ROOT || path.join(process.cwd(), 'ent-projects')
@@ -48,6 +50,30 @@ function assertTitle(title) {
 function assertType(type) {
   if (!PROJECT_TYPES.includes(type)) throw new Error(`type must be one of ${PROJECT_TYPES.join(', ')}`)
   return type
+}
+
+function optionalContextValue(value, label) {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value !== 'string') throw new Error(`${label} is invalid`)
+  if (label === 'workspacePath') {
+    if (value.length > 1024 || value.includes('\0')) throw new Error(`${label} is invalid`)
+    return value
+  }
+  if (!CONTEXT_ID_RE.test(value)) throw new Error(`${label} is invalid`)
+  return value
+}
+
+function normalizeProject(project) {
+  return {
+    ...project,
+    gatewayMode: GATEWAY_MODES.includes(project?.gatewayMode) ? project.gatewayMode : 'managed',
+    binding: {
+      workspaceId: project?.binding?.workspaceId ?? null,
+      workspacePath: project?.binding?.workspacePath ?? null,
+      sessionId: project?.binding?.sessionId ?? null,
+      boundAt: project?.binding?.boundAt ?? null,
+    },
+  }
 }
 
 function assertName(name, label = 'name') {
@@ -89,6 +115,16 @@ async function readdirSafe(dir) {
   }
 }
 
+async function fileExists(file) {
+  try {
+    await stat(file)
+    return true
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
+}
+
 const PROJECT_DIRS = ['characters', 'world', 'outline', 'chapters', 'episodes', 'storyboard', 'candidates', 'history', 'reviews', 'assets', 'runs', 'exports']
 
 export async function createProject({ title, type }) {
@@ -98,7 +134,16 @@ export async function createProject({ title, type }) {
   const dir = projectDir(id)
   for (const sub of [...PROJECT_DIRS, 'assets/images', 'assets/audio', 'assets/videos']) await mkdir(path.join(dir, sub), { recursive: true })
   const now = new Date().toISOString()
-  const project = { schemaVersion: 1, id, title: safeTitle, type: safeType, createdAt: now, updatedAt: now }
+  const project = normalizeProject({
+    schemaVersion: 2,
+    id,
+    title: safeTitle,
+    type: safeType,
+    gatewayMode: 'managed',
+    binding: null,
+    createdAt: now,
+    updatedAt: now,
+  })
   await atomicWriteJson(path.join(dir, 'project.json'), project)
   return project
 }
@@ -109,7 +154,7 @@ export async function listProjects() {
   for (const entry of entries) {
     if (!entry.isDirectory() || !ID_RE.test(entry.name)) continue
     const project = await readJson(path.join(projectsRoot(), entry.name, 'project.json'))
-    if (project && typeof project.id === 'string') projects.push(project)
+    if (project && typeof project.id === 'string') projects.push(normalizeProject(project))
   }
   projects.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
   return projects
@@ -118,7 +163,49 @@ export async function listProjects() {
 export async function getProject(projectId) {
   const project = await readJson(path.join(projectDir(projectId), 'project.json'))
   if (!project) throw new Error('project not found')
-  return project
+  return normalizeProject(project)
+}
+
+const activeProjectPath = () => path.join(projectsRoot(), 'active-project.json')
+
+/** 当前桌面作用域的项目选择。Host、Agent 工具和 Client 共用，不依赖浏览器 localStorage。 */
+export async function getActiveProject() {
+  const state = await readJson(activeProjectPath(), { projectId: null, updatedAt: null })
+  if (!state?.projectId) return { projectId: null, updatedAt: state?.updatedAt ?? null }
+  try {
+    await getProject(state.projectId)
+    return { projectId: state.projectId, updatedAt: state.updatedAt ?? null }
+  } catch {
+    return { projectId: null, updatedAt: state?.updatedAt ?? null }
+  }
+}
+
+export async function setActiveProject(projectId) {
+  await getProject(projectId)
+  const state = { schemaVersion: 1, projectId, updatedAt: new Date().toISOString() }
+  await atomicWriteJson(activeProjectPath(), state)
+  return state
+}
+
+/**
+ * 把项目与 DSH workspace/session 身份绑定。字段必须来自真实宿主上下文；未知时保持 null，
+ * UI 会明确显示“未绑定”，不得用占位值冒充。
+ */
+export async function bindProjectContext({ projectId, workspaceId, workspacePath, sessionId }) {
+  const project = await getProject(projectId)
+  const next = {
+    ...project,
+    schemaVersion: Math.max(Number(project.schemaVersion) || 1, 2),
+    binding: {
+      workspaceId: optionalContextValue(workspaceId, 'workspaceId'),
+      workspacePath: optionalContextValue(workspacePath, 'workspacePath'),
+      sessionId: optionalContextValue(sessionId, 'sessionId'),
+      boundAt: new Date().toISOString(),
+    },
+    updatedAt: new Date().toISOString(),
+  }
+  await atomicWriteJson(path.join(projectDir(projectId), 'project.json'), next)
+  return normalizeProject(next)
 }
 
 async function touchProject(projectId) {
@@ -497,15 +584,19 @@ export async function budgetSpent(projectId) {
 
 export async function projectOverview(projectId) {
   const project = await getProject(projectId)
-  const [chapters, candidates, storyboards, reviews, assets] = await Promise.all([
+  const [chapters, candidates, storyboards, reviews, assets, world, characters, outline] = await Promise.all([
     listChapters(projectId),
     listCandidates({ projectId }),
     listStoryboards(projectId),
     listReviews(projectId),
     listAssets(projectId),
+    fileExists(docPath(projectId, 'world')),
+    fileExists(docPath(projectId, 'characters')),
+    fileExists(docPath(projectId, 'outline')),
   ])
   return {
     project,
+    planning: { world, characters, outline },
     chapters,
     candidates,
     pendingCandidates: candidates.filter(candidate => candidate.status === 'pending').length,

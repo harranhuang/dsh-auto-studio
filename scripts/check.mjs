@@ -39,7 +39,7 @@ async function waitFor(fn, timeoutMs = 10_000) {
 }
 
 // 1) 语法
-for (const file of ['index.js', 'preset.js', 'client.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js', 'lib/tasks.js', 'lib/checks.js']) {
+for (const file of ['index.js', 'preset.js', 'client.js', 'product.js', 'lib/projects.js', 'lib/images.js', 'lib/audio.js', 'lib/tasks.js', 'lib/checks.js']) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
   ok(`${file} syntax`)
@@ -51,6 +51,26 @@ for (const file of ['package.json', 'locale/en.json', 'locale/zh.json']) {
   ok(`${file} json`)
 }
 
+// 2.25) P0 产品壳必须收敛上游入口和品牌槽。
+{
+  const patch = readFileSync(path.join(bundle, 'cordis.patch.yml'), 'utf8')
+  for (const id of [
+    'deepseek-account', 'llm-deepseek', 'llm-deepseek-account',
+    'ui-settings-account', 'ui-account-notifications', 'ui-settings-models', 'ui-settings-general', 'ui-model-selection', 'ui-plugin-manager',
+    'ui-settings-plugin-inventory', 'schedule', 'ui-schedule',
+    'desktop-product-telemetry', 'ui-brand-official', 'ui-agent-preset',
+    'entry-customization', 'ui-settings-session-log', 'ui-settings-plugins', 'ui-settings-shell',
+  ]) {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (!new RegExp(`- id: ${escaped}\\r?\\n\\s+disabled: true`).test(patch)) fail(`P0 did not disable upstream row ${id}`)
+  }
+  const client = readFileSync(path.join(bundle, 'client.js'), 'utf8')
+  if (!client.includes("sidebar.brand.mark") || !client.includes("sidebar.brand.name")) fail('P0 product brand slots missing')
+  if (!client.includes("inject: ['slots', 'sessions', 'workspaces']") || !client.includes('retainedBy?.mainView')) fail('P0 real Host binding missing')
+  if (!/- id: agent-preset-registry\r?\n\s+config:\r?\n\s+default: ent-studio\r?\n\s+selectedDefault: ent-studio/.test(patch)) fail('P0 fixed Agent preset missing')
+  ok('P0 upstream entry isolation + product brand slots + real Host binding')
+}
+
 // 2.5) preset 插件导出（不调用 apply，只校验契约）
 {
   const preset = await import(pathToFileURL(path.join(bundle, 'preset.js')).href)
@@ -58,6 +78,25 @@ for (const file of ['package.json', 'locale/en.json', 'locale/zh.json']) {
   if (!Array.isArray(preset.inject) || !preset.inject.includes('tools')) fail('preset.inject')
   if (typeof preset.apply !== 'function') fail('preset.apply')
   ok('preset-scoped tool plugin exports')
+
+  const registered = []
+  preset.apply({
+    effect(register) { register() },
+    tools: { register(definition) { registered.push(definition); return () => {} } },
+    logger: { info() {} },
+  })
+  const names = new Set(registered.map(definition => definition.name))
+  for (const forbidden of ['ent_image_generate', 'ent_tts_generate', 'ent_task_start', 'ent_storyboard_export_csv']) {
+    if (names.has(forbidden)) fail(`P0 exposed forbidden tool ${forbidden}`)
+  }
+  for (const required of ['ent_project_active_get', 'ent_project_activate', 'ent_project_bind_context', 'ent_chapter_candidate_save']) {
+    if (!names.has(required)) fail(`P0 missing required tool ${required}`)
+  }
+  const saveDocTool = registered.find(definition => definition.name === 'ent_doc_save')
+  let formalWriteRejected = false
+  try { await saveDocTool.execute({ projectId: 'p-deadbeef', kind: 'chapter', name: 'ch-001', content: 'bad' }) } catch { formalWriteRejected = true }
+  if (!formalWriteRejected) fail('P0 ent_doc_save allowed formal chapter overwrite')
+  ok('P0 tool allowlist + formal chapter guard')
 }
 
 // 3) 数据层端到端
@@ -69,7 +108,23 @@ try {
 
   const project = await projects.createProject({ title: 'CI 冒烟项目', type: 'novel' })
   if (!project.id || !project.id.startsWith('p-')) fail('createProject id')
+  if (project.gatewayMode !== 'managed') fail('project default gateway mode')
+  if (project.binding?.workspaceId !== null || project.binding?.sessionId !== null) fail('project binding must start empty')
   ok(`createProject ${project.id}`)
+
+  const active = await projects.setActiveProject(project.id)
+  if (active.projectId !== project.id) fail('setActiveProject')
+  const activeRead = await projects.getActiveProject()
+  if (activeRead.projectId !== project.id) fail('getActiveProject')
+  const bound = await projects.bindProjectContext({
+    projectId: project.id,
+    workspaceId: 'workspace-ci',
+    workspacePath: 'E:\\测试工作区\\小说',
+    sessionId: 'session-ci',
+  })
+  if (bound.binding.workspaceId !== 'workspace-ci' || bound.binding.sessionId !== 'session-ci') fail('bindProjectContext identities')
+  if (bound.binding.workspacePath !== 'E:\\测试工作区\\小说') fail('bindProjectContext path')
+  ok('active project + workspace/session binding')
 
   const list = await projects.listProjects()
   if (list.length !== 1) fail('listProjects length')
@@ -113,6 +168,7 @@ try {
 
   const overview = await projects.projectOverview(project.id)
   if (overview.chapters.length !== 1 || overview.storyboards.length !== 1) fail('overview counts')
+  if (overview.planning.world || !overview.planning.characters || !overview.planning.outline) fail('overview planning status')
   ok('project overview')
 
   // 4) P3：章节编辑 / 审校 / 资产 / 图像生成（mock provider）

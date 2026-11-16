@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="158" y1="104" x2="862" y2="936" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFAA45"/>
+      <stop offset="0.52" stop-color="#ED7428"/>
+      <stop offset="1" stop-color="#C94D18"/>
+    </linearGradient>
+    <linearGradient id="fruit" x1="332" y1="300" x2="704" y2="790" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFDF7"/>
+      <stop offset="1" stop-color="#FFF1DA"/>
+    </linearGradient>
+    <filter id="shadow" x="214" y="190" width="616" height="668" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="28" stdDeviation="28" flood-color="#7A2B0C" flood-opacity="0.24"/>
+    </filter>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="224" fill="url(#bg)"/>
+  <path d="M523 282C560 219 625 185 700 196C678 274 619 317 540 317L523 282Z" fill="#314F36"/>
+  <path d="M514 309C487 258 445 231 390 224" stroke="#FFF6E8" stroke-width="34" stroke-linecap="round"/>
+  <path filter="url(#shadow)" d="M512 290C356 290 250 407 250 568C250 727 350 830 512 830C674 830 774 727 774 568C774 407 668 290 512 290Z" fill="url(#fruit)"/>
+  <path d="M354 477C354 454 372 436 395 436H629C652 436 670 454 670 477V677C670 700 652 718 629 718H395C372 718 354 700 354 677V477Z" fill="#E86F24"/>
+  <path d="M418 510H606" stroke="#FFF9F0" stroke-width="28" stroke-linecap="round"/>
+  <path d="M418 577H568" stroke="#FFF9F0" stroke-width="28" stroke-linecap="round"/>
+  <path d="M418 644H528" stroke="#FFF9F0" stroke-width="28" stroke-linecap="round"/>
+</svg>

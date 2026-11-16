@@ -1,9 +1,9 @@
 {
   "name": "@dsh-auto-studio/ent-bundle",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
-  "description": "文娱垂直 Agent 工作台（小说 / 短剧 / 漫剧）— P7：确定性检查 + 历史回滚",
+  "description": "橙果AI P0 产品壳与文娱 Agent 工作台",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -19,6 +19,7 @@
     "lib/**/*",
     "locale/*.json",
     "preset.js",
+    "product.js",
     "presets/*.yml",
     "skills/**/*"
   ],
@@ -33,13 +34,15 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0"
+    "dsh": ">=0.2.2-rc.3 <0.3.0"
   },
   "keywords": [
     "dsh",
