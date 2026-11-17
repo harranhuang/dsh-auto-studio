@@ -15,7 +15,7 @@
  * 门禁规则：
  *   - 只有工作台（用户）可以批准门禁；Agent 没有批准工具。
  *   - Agent 修改某门禁所批准的产物后，该门禁及其后所有门禁自动失效，必须重新批准。
- *   - 阶段推进必须满足 gate_by_stage 中前置门禁已批准。
+ *   - 阶段推进必须满足 SKILL.md 阶段表（ENTRY_GATES）中的前置门禁已批准。
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
@@ -74,9 +74,9 @@ const ARTIFACT_GATE = Object.freeze({
 })
 
 /**
- * 进入某阶段前必须已批准的门禁（按技能 SKILL.md 的 S0–S6 表）：
+ * 进入某阶段前必须已批准的门禁，以技能 SKILL.md 的 S0–S6 阶段表为唯一依据：
  * S0 立项→G0→S1 概念→G1→S2 人物→S3 大纲→G2→S4 正文→G3→S5 修润→G4→S6 包装→G5→导出。
- * 技能 10-params.json 的 gate_by_stage 是“完成某阶段”的检查口径，供 ent_novel_check 使用。
+ * 技能 10-params.json 的 gate_by_stage 与此表不一致，不参与放行，也不参与检查。
  */
 export const ENTRY_GATES = Object.freeze({ S1: 'G0', S2: 'G1', S4: 'G2', S5: 'G3', S6: 'G4' })
 

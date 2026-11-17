@@ -8,7 +8,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 
 import { projectsRoot } from './projects.js'
-import { DRAFT_DIR, STAGE_ORDER, cjkCount, loadParams, readState } from './novel.js'
+import { DRAFT_DIR, ENTRY_GATES, STAGE_ORDER, cjkCount, loadParams, readState } from './novel.js'
 
 const BRIEF_FIELDS = ['标题', '类型', '体量', '风格', '视角', '目标读者', '一句话种子', '情绪类型', '成功标准', '禁区', '参考范文']
 const CONCEPT_FIELDS = ['一句话故事', '主角困境', '核心冲突', '叙事框架', '核心梗', '开篇钩子', '情绪曲线', '卖点', '风险']
@@ -361,7 +361,8 @@ export async function checkNovel({ projectId, stage: requestedStage }) {
     if (titles.length < (params.thresholds.title_candidates_min ?? 5)) report.warn('SUBMISSION_TITLES', `标题候选 ${titles.length} 个，建议 ${params.thresholds.title_candidates_min ?? 5} 个`, '07-投稿包.md')
   }
 
-  for (const [gateStage, gate] of Object.entries(params.gate_by_stage ?? {})) {
+  // 门禁位置以 SKILL.md 的阶段表（ENTRY_GATES）为准，与阶段放行规则一致。
+  for (const [gateStage, gate] of Object.entries(ENTRY_GATES)) {
     if (stageIndex < STAGE_ORDER.indexOf(gateStage)) continue
     if (!state.gates?.[gate]?.approved) report.error('GATE_NOT_APPROVED', `阶段 ${stage} 需要 ${gate}（${params.gates[gate]}）已由用户在工作台批准`, 'project-state.json')
   }
