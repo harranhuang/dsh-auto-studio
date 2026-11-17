@@ -1,0 +1,126 @@
+/**
+ * 模型代理（OpenAI 兼容的 /v1/chat/completions 与 /v1/models）。
+ *
+ * - 只对 managed 账户开放；customer 账户走自己的网关，不经过这里；
+ * - 上游地址与 Tokence Key 由管理员在后台设置（Key 加密存库，只在这里解密使用）；
+ * - 流式透传 SSE，同时解析最后的 usage 结算；不记录提示词或生成内容。
+ */
+import type { Database } from './db.ts'
+import { Billing, type ModelRow, type TextUsage, textCharge } from './billing.ts'
+import { HttpError } from './errors.ts'
+import { SecretBox, maskSecret } from './security.ts'
+
+export interface UpstreamSettings { baseUrl: string; apiKey: string | undefined }
+
+const DEFAULT_UPSTREAM = 'https://api.tokence.co/v1'
+/** 输入 Token 的保守估算：按字符数 / 2（中文约 1 字 1–2 Token），再加消息与工具开销。 */
+const CHARS_PER_TOKEN_ESTIMATE = 2
+
+export class Upstream {
+  private readonly box: SecretBox
+  private readonly db: Database
+  constructor(db: Database, secretKey: string) { this.db = db; this.box = new SecretBox(secretKey, 'upstream-key') }
+
+  async settings(): Promise<UpstreamSettings> {
+    const rows = (await this.db.query<{ key: string; value: string }>(`SELECT key, value FROM settings WHERE key IN ('upstream.base_url', 'upstream.api_key')`)).rows
+    const map = new Map(rows.map(row => [row.key, row.value]))
+    const sealed = map.get('upstream.api_key')
+    return { baseUrl: map.get('upstream.base_url') ?? DEFAULT_UPSTREAM, apiKey: sealed ? this.box.open(sealed) : undefined }
+  }
+
+  /** 后台展示：只给地址与掩码，永不返回明文 Key。 */
+  async describe(): Promise<{ baseUrl: string; apiKeyConfigured: boolean; apiKeyMasked: string | null }> {
+    const current = await this.settings()
+    return { baseUrl: current.baseUrl, apiKeyConfigured: Boolean(current.apiKey), apiKeyMasked: current.apiKey ? maskSecret(current.apiKey) : null }
+  }
+
+  async update(input: { baseUrl?: string; apiKey?: string }): Promise<void> {
+    if (input.baseUrl !== undefined) {
+      let url: URL
+      try { url = new URL(String(input.baseUrl).trim()) } catch { throw new HttpError(400, 'invalid_url', '上游地址格式不正确') }
+      if (url.protocol !== 'https:') throw new HttpError(400, 'invalid_url', '上游地址必须使用 https')
+      await this.put('upstream.base_url', url.toString().replace(/\/+$/, ''))
+    }
+    if (input.apiKey !== undefined) {
+      const key = String(input.apiKey).trim()
+      if (key.length < 8) throw new HttpError(400, 'invalid_key', 'Key 太短')
+      await this.put('upstream.api_key', this.box.seal(key))
+    }
+  }
+
+  private async put(key: string, value: string): Promise<void> {
+    await this.db.query(
+      'INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()',
+      [key, value],
+    )
+  }
+}
+
+/** 预扣金额：输入估算 + 请求的最大输出（不超过模型上限）。 */
+export function estimateHold(model: ModelRow, body: ChatBody): { amount: number; maxOutput: number } {
+  const requested = Number(body.max_completion_tokens ?? body.max_tokens ?? 0)
+  const maxOutput = Math.min(requested > 0 ? requested : model.max_output_tokens, model.max_output_tokens)
+  const chars = JSON.stringify(body.messages ?? []).length + JSON.stringify(body.tools ?? []).length
+  const inputTokens = Math.ceil(chars / CHARS_PER_TOKEN_ESTIMATE) + 64
+  return { amount: textCharge(model, { inputTokens, outputTokens: maxOutput }), maxOutput }
+}
+
+export interface ChatBody {
+  model?: string
+  messages?: unknown[]
+  tools?: unknown[]
+  stream?: boolean
+  stream_options?: Record<string, unknown>
+  max_tokens?: number
+  max_completion_tokens?: number
+  [key: string]: unknown
+}
+
+/** 从 OpenAI 兼容的 usage 对象读出三项计数。 */
+export function readUsage(raw: unknown): TextUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const usage = raw as Record<string, unknown>
+  const input = Number(usage.prompt_tokens ?? usage.input_tokens)
+  const output = Number(usage.completion_tokens ?? usage.output_tokens)
+  if (!Number.isFinite(input) || !Number.isFinite(output)) return undefined
+  const details = (usage.prompt_tokens_details ?? usage.input_tokens_details) as Record<string, unknown> | undefined
+  const cached = Number(details?.cached_tokens ?? 0)
+  return { inputTokens: Math.max(0, Math.round(input)), outputTokens: Math.max(0, Math.round(output)), cachedTokens: Number.isFinite(cached) ? Math.max(0, Math.round(cached)) : 0 }
+}
+
+/**
+ * SSE 增量解析：逐行找 `data: {...}`，记住最后一个带 usage 的事件。
+ * 只看 usage 字段，不保留任何内容。
+ */
+export class SseUsageTap {
+  private buffer = ''
+  usage: TextUsage | undefined
+  sawDone = false
+
+  push(chunk: Uint8Array | string): void {
+    this.buffer += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    let index: number
+    while ((index = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, index).trim()
+      this.buffer = this.buffer.slice(index + 1)
+      this.line(line)
+    }
+    // 防止异常上游让缓冲无限增长：单行超过 4 MB 直接丢弃。
+    if (this.buffer.length > 4 * 1024 * 1024) this.buffer = ''
+  }
+
+  end(): void { if (this.buffer.trim()) this.line(this.buffer.trim()); this.buffer = '' }
+
+  private line(line: string): void {
+    if (!line.startsWith('data:')) return
+    const data = line.slice(5).trim()
+    if (data === '[DONE]') { this.sawDone = true; return }
+    if (!data.includes('"usage"')) return
+    try {
+      const usage = readUsage(JSON.parse(data).usage)
+      if (usage) this.usage = usage
+    } catch { /* 不完整或非 JSON：忽略 */ }
+  }
+}
+
+export { Billing }

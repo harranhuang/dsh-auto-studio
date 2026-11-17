@@ -1,0 +1,48 @@
+/**
+ * 进程入口：读取配置、打开数据库并迁移、确保管理员存在、写入默认模型、启动 HTTP、定时清理。
+ */
+import { readFileSync } from 'node:fs'
+
+import { buildApp } from './app.ts'
+import { Billing } from './billing.ts'
+import { loadConfig } from './config.ts'
+import { openDatabase } from './db.ts'
+import { Admins, Attempts } from './admin.ts'
+import { TokenSigner } from './security.ts'
+
+const config = loadConfig()
+const db = await openDatabase(config.databaseUrl)
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version as string
+
+const adminState = await new Admins(db, config, new TokenSigner(config.secretKey)).ensureAdmin()
+if (adminState === 'missing-password') console.warn('[cloud-api] no admin yet: set CHENGGUO_ADMIN_INITIAL_PASSWORD and restart')
+
+// 首次部署写入默认文本模型（价格为 0，等待管理员在后台定价并上架）。
+await db.query(
+  `INSERT INTO models (id, display_name, kind, upstream_model, enabled, context_window, max_output_tokens)
+   VALUES ('gemini-3.8-flash', '橙果写作模型', 'text', 'gemini-3.8-flash', false, 1000000, 32768)
+   ON CONFLICT (id) DO NOTHING`,
+)
+
+const app = await buildApp({ db, config, version })
+const billing = new Billing(db)
+const attempts = new Attempts(db)
+const released = await billing.releaseStale(0)
+if (released) app.log.warn({ released }, 'released stale holds left by a previous process')
+
+const timer = setInterval(() => {
+  billing.releaseStale(30).catch(error => app.log.error({ err: error }, 'releaseStale failed'))
+  attempts.prune().catch(error => app.log.error({ err: error }, 'prune failed'))
+}, 10 * 60 * 1000)
+timer.unref()
+
+await app.listen({ host: config.host, port: config.port })
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, async () => {
+    clearInterval(timer)
+    await app.close()
+    await db.close()
+    process.exit(0)
+  })
+}

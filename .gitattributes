@@ -1,0 +1,5 @@
+# 在 Linux 容器/服务器上执行的文件必须保持 LF。
+*.sh text eol=lf
+Dockerfile text eol=lf
+deploy/** text eol=lf
+services/cloud-api/** text eol=lf

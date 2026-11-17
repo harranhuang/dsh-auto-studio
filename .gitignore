@@ -38,3 +38,4 @@ scratch/
 
 # --- 用户提供的参考文章：不入库 ---
 *.rtf
+deploy/cloud/build/

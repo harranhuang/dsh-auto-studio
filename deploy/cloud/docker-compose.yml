@@ -1,0 +1,60 @@
+# 橙果AI云端：部署在 /opt/chengguo。
+# 对外只经共享 Caddy（bianjie-caddy）反代：api.orange / admin.orange .tokence.cn → chengguo-api:8080。
+# 两个容器都不暴露公网端口；API 只额外绑定 127.0.0.1:18081 供本机排障。
+name: chengguo
+
+services:
+  chengguo-pg:
+    image: postgres:16-alpine
+    container_name: chengguo-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: chengguo
+      POSTGRES_USER: chengguo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - chengguo_pg:/var/lib/postgresql/data
+    networks:
+      - chengguo-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chengguo -d chengguo"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  chengguo-api:
+    build:
+      context: ./build
+    image: chengguo-api:${IMAGE_TAG:-latest}
+    container_name: chengguo-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://chengguo:${POSTGRES_PASSWORD}@chengguo-pg:5432/chengguo
+      CHENGGUO_SECRET_KEY: ${CHENGGUO_SECRET_KEY:?set CHENGGUO_SECRET_KEY in .env}
+      CHENGGUO_ADMIN_USERNAME: ${CHENGGUO_ADMIN_USERNAME:-admin}
+      CHENGGUO_ADMIN_INITIAL_PASSWORD: ${CHENGGUO_ADMIN_INITIAL_PASSWORD:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      chengguo-pg:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18081:8080"
+    networks:
+      - chengguo-net
+      - bianjie_default
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  chengguo_pg:
+
+networks:
+  chengguo-net:
+    name: chengguo-net
+  # 共享 Caddy 所在网络（由 /opt/bianjie 的 compose 创建，这里只加入，不管理）。
+  bianjie_default:
+    external: true

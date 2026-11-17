@@ -1,0 +1,173 @@
+/**
+ * 算力计费：余额属于账户；单位为微元（1 元 = 1,000,000）。
+ *
+ * 一次文本调用的生命周期：
+ *   hold   预扣「输入估算 + 最大输出」对应的金额（余额不足直接拒绝）
+ *   settle 按实际 Token 结算：退回多扣部分（或补扣不足部分，最多扣到余额为 0）
+ *   release 调用失败：全额退回
+ * 每一步都写一条流水，余额 = 流水之和。
+ */
+import type { Database, Queryable } from './db.ts'
+import { HttpError } from './errors.ts'
+import { newId } from './security.ts'
+
+export const MICRO = 1_000_000
+
+export interface ModelRow {
+  id: string
+  display_name: string
+  kind: 'text' | 'image' | 'video'
+  upstream_model: string
+  enabled: boolean
+  context_window: number
+  max_output_tokens: number
+  price_input_per_m: number
+  price_output_per_m: number
+  price_per_image: number
+  price_per_second: number
+  cost_input_per_m: number | null
+  cost_output_per_m: number | null
+  cost_per_image: number | null
+  cost_per_second: number | null
+  sort_order: number
+}
+
+export interface TextUsage { inputTokens: number; outputTokens: number; cachedTokens: number }
+
+/** 文本费用：缓存命中按普通输入计（用户确认）。向上取整到 1 微元。 */
+export function textCharge(model: Pick<ModelRow, 'price_input_per_m' | 'price_output_per_m'>, usage: Pick<TextUsage, 'inputTokens' | 'outputTokens'>): number {
+  const micro = (usage.inputTokens * model.price_input_per_m + usage.outputTokens * model.price_output_per_m) / 1_000_000
+  return Math.ceil(micro)
+}
+
+export function textCost(model: Pick<ModelRow, 'cost_input_per_m' | 'cost_output_per_m'>, usage: Pick<TextUsage, 'inputTokens' | 'outputTokens'>): number | null {
+  if (model.cost_input_per_m === null && model.cost_output_per_m === null) return null
+  return Math.ceil((usage.inputTokens * (model.cost_input_per_m ?? 0) + usage.outputTokens * (model.cost_output_per_m ?? 0)) / 1_000_000)
+}
+
+/** 元（字符串或数字，最多 6 位小数）→ 微元。 */
+export function yuanToMicro(value: unknown): number {
+  const text = String(value ?? '').trim()
+  if (!/^-?\d+(\.\d{1,6})?$/.test(text)) throw new HttpError(400, 'invalid_amount', '金额格式不正确（最多 6 位小数）')
+  const [whole, fraction = ''] = text.replace('-', '').split('.')
+  const micro = Number(whole) * MICRO + Number(fraction.padEnd(6, '0'))
+  if (!Number.isSafeInteger(micro)) throw new HttpError(400, 'invalid_amount', '金额过大')
+  return text.startsWith('-') ? -micro : micro
+}
+
+export function microToYuan(micro: number): string {
+  const sign = micro < 0 ? '-' : ''
+  const abs = Math.abs(micro)
+  const fraction = String(abs % MICRO).padStart(6, '0').replace(/0+$/, '')
+  return `${sign}${Math.floor(abs / MICRO)}${fraction ? `.${fraction}` : ''}`
+}
+
+async function applyLedger(q: Queryable, entry: { accountId: string; kind: string; amount: number; usageId?: string; reason?: string }): Promise<number> {
+  // 余额约束（>= 0）由数据库 CHECK 保证；这里用条件更新避免并发透支。
+  const updated = (await q.query<{ balance: number }>(
+    'UPDATE accounts SET balance = balance + $2 WHERE id = $1 AND balance + $2 >= 0 RETURNING balance',
+    [entry.accountId, entry.amount],
+  )).rows[0]
+  if (!updated) throw new HttpError(402, 'insufficient_balance', '余额不足，请联系客服充值')
+  await q.query(
+    'INSERT INTO ledger (id, account_id, kind, amount, balance_after, usage_id, reason) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [newId('led'), entry.accountId, entry.kind, entry.amount, updated.balance, entry.usageId ?? null, entry.reason ?? ''],
+  )
+  return updated.balance
+}
+
+export class Billing {
+  private readonly db: Database
+  constructor(db: Database) { this.db = db }
+
+  async listModels(options: { enabledOnly?: boolean; kind?: ModelRow['kind'] } = {}): Promise<ModelRow[]> {
+    const where: string[] = []
+    const params: unknown[] = []
+    if (options.enabledOnly) where.push('enabled = true')
+    if (options.kind) { params.push(options.kind); where.push(`kind = $${params.length}`) }
+    return (await this.db.query<ModelRow>(`SELECT * FROM models ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY sort_order, id`, params)).rows
+  }
+
+  async model(id: string): Promise<ModelRow | undefined> {
+    return (await this.db.query<ModelRow>('SELECT * FROM models WHERE id = $1', [id])).rows[0]
+  }
+
+  /** 管理员手动调账（线下收款）。amount 为正加、为负减；必须填写原因。 */
+  async adjust(accountId: string, amount: number, reason: string): Promise<number> {
+    if (!Number.isSafeInteger(amount) || amount === 0) throw new HttpError(400, 'invalid_amount', '调整金额不能为 0')
+    const text = String(reason ?? '').trim()
+    if (!text) throw new HttpError(400, 'reason_required', '请填写调账原因')
+    return this.db.tx(async (tx) => {
+      const exists = (await tx.query('SELECT 1 FROM accounts WHERE id = $1', [accountId])).rowCount
+      if (!exists) throw new HttpError(404, 'not_found', '账户不存在')
+      try {
+        return await applyLedger(tx, { accountId, kind: amount > 0 ? 'admin_credit' : 'admin_debit', amount, reason: text.slice(0, 200) })
+      } catch (error) {
+        if (error instanceof HttpError && error.code === 'insufficient_balance') throw new HttpError(409, 'insufficient_balance', '扣减金额超过当前余额')
+        throw error
+      }
+    })
+  }
+
+  /** 预扣。返回 usage 记录 id；余额不足抛 402。 */
+  async hold(input: { accountId: string; deviceId?: string; model: ModelRow; amount: number; appVersion?: string; purpose?: string }): Promise<string> {
+    const usageId = newId('use')
+    await this.db.tx(async (tx) => {
+      await tx.query(
+        `INSERT INTO usage_events (id, account_id, device_id, model_id, kind, status, hold_amount, app_version, purpose)
+         VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)`,
+        [usageId, input.accountId, input.deviceId ?? null, input.model.id, input.model.kind, input.amount, String(input.appVersion ?? '').slice(0, 40), String(input.purpose ?? '').slice(0, 40)],
+      )
+      if (input.amount > 0) await applyLedger(tx, { accountId: input.accountId, kind: 'hold', amount: -input.amount, usageId, reason: input.model.id })
+    })
+    return usageId
+  }
+
+  /**
+   * 成功结算：按实际用量计费。实际费用高于预扣时补扣，但最多扣到余额为 0（不让一次调用把账户扣成负数）。
+   */
+  async settle(usageId: string, input: { model: ModelRow; usage: TextUsage; latencyMs: number }): Promise<{ charged: number }> {
+    return this.db.tx(async (tx) => {
+      const row = (await tx.query<{ account_id: string; hold_amount: number; status: string }>('SELECT * FROM usage_events WHERE id = $1 FOR UPDATE', [usageId])).rows[0]
+      if (!row || row.status !== 'pending') return { charged: 0 }
+      let charged = textCharge(input.model, input.usage)
+      const delta = row.hold_amount - charged
+      if (delta > 0) {
+        await applyLedger(tx, { accountId: row.account_id, kind: 'settle', amount: delta, usageId, reason: '结算退回预扣差额' })
+      } else if (delta < 0) {
+        const balance = (await tx.query<{ balance: number }>('SELECT balance FROM accounts WHERE id = $1 FOR UPDATE', [row.account_id])).rows[0]!.balance
+        const extra = Math.min(-delta, balance)
+        if (extra > 0) await applyLedger(tx, { accountId: row.account_id, kind: 'settle', amount: -extra, usageId, reason: '结算补扣' })
+        charged = row.hold_amount + extra
+      }
+      await tx.query(
+        `UPDATE usage_events SET status = 'succeeded', charged_amount = $2, cost_amount = $3, input_tokens = $4, output_tokens = $5,
+                cached_tokens = $6, latency_ms = $7, finished_at = now() WHERE id = $1`,
+        [usageId, charged, textCost(input.model, input.usage), input.usage.inputTokens, input.usage.outputTokens, input.usage.cachedTokens, Math.round(input.latencyMs)],
+      )
+      return { charged }
+    })
+  }
+
+  /** 失败：全额退回预扣，不扣费。 */
+  async release(usageId: string, input: { errorCode: string; latencyMs: number }): Promise<void> {
+    await this.db.tx(async (tx) => {
+      const row = (await tx.query<{ account_id: string; hold_amount: number; status: string }>('SELECT * FROM usage_events WHERE id = $1 FOR UPDATE', [usageId])).rows[0]
+      if (!row || row.status !== 'pending') return
+      if (row.hold_amount > 0) await applyLedger(tx, { accountId: row.account_id, kind: 'release', amount: row.hold_amount, usageId, reason: '调用失败，退回预扣' })
+      await tx.query(
+        `UPDATE usage_events SET status = 'failed', error_code = $2, latency_ms = $3, finished_at = now() WHERE id = $1`,
+        [usageId, input.errorCode.slice(0, 60), Math.round(input.latencyMs)],
+      )
+    })
+  }
+
+  /** 进程重启时遗留的 pending 记录（例如连接中断后进程退出）：全部退回。 */
+  async releaseStale(olderThanMinutes = 30): Promise<number> {
+    const stale = (await this.db.query<{ id: string }>(
+      `SELECT id FROM usage_events WHERE status = 'pending' AND created_at < now() - make_interval(mins => $1::int)`, [olderThanMinutes],
+    )).rows
+    for (const row of stale) await this.release(row.id, { errorCode: 'stale_hold', latencyMs: 0 })
+    return stale.length
+  }
+}
