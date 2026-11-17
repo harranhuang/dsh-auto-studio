@@ -1,0 +1,30 @@
+# 橙果AI模型网关（P1 开发直连层）
+#
+# P1：本机直连 Tokence（OpenAI 兼容协议）。密钥只通过凭据引用 TOKENCE_API_KEY 解析，
+# 来源是开发机的 $DSH_HOME/.env 或启动环境，绝不写进本文件、仓库或安装包。
+# P2：本文件整体替换为指向橙果AI云端代理的路由，客户端不再持有任何上游密钥；
+# 其他补丁层与工作台代码不感知这一替换。
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      tokence:
+        displayName: 橙果AI托管模型
+        api: openai-completions
+        baseURL: https://api.tokence.co/v1
+        apiKeyEnv: TOKENCE_API_KEY
+        retryPolicy:
+          mode: normal
+          maxRetries: 2
+        models:
+          - id: gemini-3.8-flash
+            name: 橙果写作模型
+            contextWindow: 1000000
+            maxTokens: 32768
+            reasoningEfforts: false
+
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: tokence
+    model: gemini-3.8-flash

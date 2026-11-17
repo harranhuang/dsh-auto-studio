@@ -1,0 +1,377 @@
+{
+  "schema_version": "1.0",
+  "comment": "体量、风格、阶段与门禁的唯一机器可读口径。脚本只认本文件，不在代码里硬编码第二套数字。",
+  "short": {
+    "chars_min": 8000,
+    "chars_max": 15000,
+    "chars_target": [
+      10000,
+      13000
+    ],
+    "scene_min": 12,
+    "scene_max": 18,
+    "chars_per_scene": [
+      500,
+      1000
+    ]
+  },
+  "medium": {
+    "chars_min": 30000,
+    "chars_max": 50000,
+    "chars_target": [
+      35000,
+      45000
+    ],
+    "scene_min": 25,
+    "scene_max": 40,
+    "chars_per_scene": [
+      900,
+      1500
+    ]
+  },
+  "perspective_default": "first_person",
+  "perspectives": [
+    "first_person",
+    "third_person_limited"
+  ],
+  "styles": [
+    "zhihu",
+    "miniprogram",
+    "dushi"
+  ],
+  "type_labels": {
+    "short": "短篇",
+    "medium": "中短篇"
+  },
+  "style_labels": {
+    "zhihu": "知乎风",
+    "miniprogram": "小程序风",
+    "dushi": "下沉世情风"
+  },
+  "perspective_labels": {
+    "first_person": "第一人称",
+    "third_person_limited": "第三人称限制视角"
+  },
+  "stages": {
+    "S0": "立项",
+    "S1": "概念",
+    "S2": "人物",
+    "S3": "大纲",
+    "S4": "正文",
+    "S5": "修润",
+    "S6": "包装交付"
+  },
+  "gates": {
+    "G0": "目标与边界确认",
+    "G1": "概念选定",
+    "G2": "大纲批准",
+    "G3": "正文分批抽检",
+    "G4": "终稿确认",
+    "G5": "投稿包确认"
+  },
+  "gate_by_stage": {
+    "S1": "G0",
+    "S2": "G1",
+    "S4": "G2",
+    "S5": "G4",
+    "S6": "G5"
+  },
+  "thresholds": {
+    "first_person_ratio_warn": 0.25,
+    "scene_chars_warn_ratio": 0.2,
+    "intro_chars_warn": [
+      150,
+      400
+    ],
+    "title_candidates_min": 5,
+    "outline_columns": [
+      "场次",
+      "字数目标",
+      "剧情目标",
+      "冲突",
+      "信息增量",
+      "情绪",
+      "结尾钩子"
+    ],
+    "character_card_fields": [
+      "身份",
+      "目标",
+      "欲望",
+      "恐惧",
+      "致命缺陷",
+      "弧光",
+      "秘密",
+      "口癖",
+      "关系网",
+      "剧情功能"
+    ],
+    "concept_candidate_fields": [
+      "一句话故事",
+      "主角困境",
+      "核心冲突",
+      "叙事框架",
+      "核心梗",
+      "开篇钩子",
+      "情绪曲线",
+      "卖点",
+      "风险"
+    ],
+    "concept_score_dims": [
+      "钩子力",
+      "新颖度",
+      "商业性",
+      "可执行性",
+      "合规控制"
+    ],
+    "auto_medium_chars": 22500,
+    "repeat_ngram_warn": 12,
+    "ai_hits_per_1000_warn": 2.0,
+    "dialogue_zero_warn_chars": 2000,
+    "per_scene_sample_limit": 8,
+    "empty_scene_chars": 50,
+    "ngram_n": 4,
+    "ngram_top": 10,
+    "medium_near_min_ratio": 1.05
+  },
+  "placeholder_markers": [
+    "{{",
+    "TODO",
+    "待填写",
+    "待补充",
+    "示例占位",
+    "XXX"
+  ],
+  "skill": "tokence-webnovel",
+  "purpose": "独立审稿：输入已写完的短篇/中短篇正文或主技能项目目录，输出证据化问题清单、返修要求与复验清单；不代写、不打分、不预测市场。",
+  "types": {
+    "short": {
+      "label": "短篇",
+      "chars_min": 8000,
+      "chars_max": 15000,
+      "chars_target": [
+        10000,
+        13000
+      ],
+      "scene_min": 12,
+      "scene_max": 18,
+      "chars_per_scene": [
+        500,
+        1000
+      ]
+    },
+    "medium": {
+      "label": "中短篇",
+      "chars_min": 30000,
+      "chars_max": 50000,
+      "chars_target": [
+        35000,
+        45000
+      ],
+      "scene_min": 25,
+      "scene_max": 40,
+      "chars_per_scene": [
+        900,
+        1500
+      ]
+    }
+  },
+  "style_aliases": {
+    "baidu": "dushi",
+    "downmarket-dushi": "dushi"
+  },
+  "conclusions": [
+    "通过",
+    "有条件通过",
+    "返修后复验",
+    "不通过"
+  ],
+  "conclusion_meanings": {
+    "通过": "无 P0、P1；仅 P2 与口味注记，可直接交付。",
+    "有条件通过": "无 P0；P1 数量 ≤2 且可在交付后修，或仅剩口味注记；须列清单。",
+    "返修后复验": "≥1 条 P0，或 ≥3 条 P1；修完必须按 03-recheck-report 复验。",
+    "不通过": "材料缺失/版本不明/关键内容无法核验（证据不足暂缓），或结构级问题需重写。"
+  },
+  "issue_levels": [
+    "P0",
+    "P1",
+    "P2"
+  ],
+  "issue_level_labels": {
+    "P0": "P0 阻断",
+    "P1": "P1 需修",
+    "P2": "P2 建议"
+  },
+  "rule_levels": [
+    "可校验",
+    "需证据",
+    "默认做法",
+    "口味",
+    "注记"
+  ],
+  "rule_id_prefixes": {
+    "机": "可校验",
+    "需": "需证据",
+    "默": "默认做法",
+    "口": "口味",
+    "注": "只提示"
+  },
+  "report_required_sections": [
+    "冻结范围",
+    "机械检查摘要",
+    "冷读记录",
+    "问题清单",
+    "结论",
+    "返修要求",
+    "自检声明"
+  ],
+  "report_frozen_fields": [
+    "篇名",
+    "项目",
+    "审稿类型",
+    "字数口径",
+    "视角",
+    "文风",
+    "审稿范围",
+    "审稿人"
+  ],
+  "cold_read_questions": [
+    "前 300 字你看到了什么？（一句话复述，不读设定）",
+    "主角现在最想要什么？最怕失去什么？",
+    "你最想继续看的原因是什么？（没有就写「没有」）",
+    "哪里让你出戏/看不懂/想划走？（场次 + 原句）",
+    "你猜接下来会发生什么？为什么？"
+  ],
+  "mechanical_checks": [
+    {
+      "rule_id": "机-01",
+      "name": "字数区间",
+      "severity": "ERROR/WARN/INFO",
+      "description": "汉字数与体量区间、建议目标区间对比；低于下限 ERROR，高于上限 WARN。",
+      "review_level_hint": "P0（<下限）/P1（>上限或贴最低线）"
+    },
+    {
+      "rule_id": "机-02",
+      "name": "场次数",
+      "severity": "ERROR/WARN/INFO",
+      "description": "短篇 12–18 场、中短篇 25–40 场；无分场结构时只提示。",
+      "review_level_hint": "P1"
+    },
+    {
+      "rule_id": "机-03",
+      "name": "每场字数",
+      "severity": "WARN/INFO",
+      "description": "每场汉字数分布与体量建议区间对比；越界只 WARN。",
+      "review_level_hint": "连续 3 场越界 → P1"
+    },
+    {
+      "rule_id": "机-04",
+      "name": "第一人称比例",
+      "severity": "WARN/INFO",
+      "description": "\"我\"与\"他/她/TA\"粗比值；第一人称低于阈值 WARN。",
+      "review_level_hint": "转需-21（引原句确认）"
+    },
+    {
+      "rule_id": "机-05",
+      "name": "第三人称叙述标记",
+      "severity": "WARN/INFO",
+      "description": "第一人称稿件中行首 \"他/她/TA\" 的叙述行；提示改用\"我看见/我听见\"或直接写动作。",
+      "review_level_hint": "逐处核需-21/22"
+    },
+    {
+      "rule_id": "机-06",
+      "name": "对话占比",
+      "severity": "WARN/INFO",
+      "description": "引号内汉字 / 总汉字；全文无引号对话时提示检查引号格式。",
+      "review_level_hint": "仅信息"
+    },
+    {
+      "rule_id": "机-07",
+      "name": "重复 4-gram",
+      "severity": "WARN/INFO",
+      "description": "重复 4-gram Top10；Top1 出现次数超过阈值 WARN，疑似复制重复。",
+      "review_level_hint": "转需-36（引 ≥3 处确认）"
+    },
+    {
+      "rule_id": "机-08",
+      "name": "AI 味命中",
+      "severity": "WARN/INFO",
+      "description": "内置 40–60 个 AI 味词/句式命中计数与每千字密度；只描述风格形态。",
+      "review_level_hint": "转需-25（引 ≥3 处确认）"
+    },
+    {
+      "rule_id": "机-09",
+      "name": "占位符泄漏",
+      "severity": "ERROR",
+      "description": "{{...}}、TODO、待填写、待补充、示例占位、XXX 等未清理标记。",
+      "review_level_hint": "P0"
+    },
+    {
+      "rule_id": "机-10",
+      "name": "元信息泄漏",
+      "severity": "ERROR",
+      "description": "正文中出现 字数/目标/冲突/钩子/信息增量/情绪值/场次ID 等标签行。",
+      "review_level_hint": "P0"
+    },
+    {
+      "rule_id": "机-11",
+      "name": "场景号连续性",
+      "severity": "ERROR",
+      "description": "场次号必须从 01 连续递增、不重复；与文件名/标题解析结果一致。",
+      "review_level_hint": "P1（大面积错乱可 P0）"
+    },
+    {
+      "rule_id": "机-12",
+      "name": "大纲与正文场次一致性",
+      "severity": "ERROR/INFO",
+      "description": "项目目录且存在 04-大纲.md 时，比对大纲场次与正文场次；缺场/多场均 ERROR。",
+      "review_level_hint": "P1"
+    },
+    {
+      "rule_id": "机-13",
+      "name": "场次标题与空场",
+      "severity": "WARN",
+      "description": "缺 # 第NN场 标题、正文内容过短的场次；提示补格式。",
+      "review_level_hint": "P1"
+    },
+    {
+      "rule_id": "机-14",
+      "name": "逐场结构提示",
+      "severity": "INFO",
+      "description": "无引号对话的场次、结尾缺疑问/转折/钩子标记的场次；只提示，不作判断。",
+      "review_level_hint": "仅注-01（须回需-23/29 核实）"
+    },
+    {
+      "rule_id": "机-15",
+      "name": "投稿包与交付物",
+      "severity": "WARN/INFO",
+      "description": "项目目录下 07-投稿包.md 的要素完整性、导语长度、标题候选数量；无投稿包只提示。",
+      "review_level_hint": "P1（若含投稿包）"
+    }
+  ],
+  "report_placeholder_markers": [
+    "{{",
+    "TODO",
+    "待填写",
+    "待补充",
+    "示例占位",
+    "XXX"
+  ],
+  "design_rules": [
+    "脚本通过 ≠ 质量通过；机械项只描述结构形态。",
+    "所有质量问题必须带证据（场次/原句）；无证据不判错。",
+    "不代写、不重写正文、不打分排名、不预测市场。",
+    "P0 未清零不得给「通过」；结论只能四选一。",
+    "审稿人不得参与该稿创作；报告必须写自检声明。"
+  ],
+  "conclusions_semantic": {
+    "通过": "通过",
+    "通过带注记": "有条件通过",
+    "需返修": "返修后复验",
+    "证据不足暂缓": "不通过"
+  },
+  "report_semantic_values_note": "报告「结论」栏只填 通过/有条件通过/返修后复验/不通过；沟通用的 通过带注记/需返修/证据不足暂缓 不直接填表。",
+  "workflows": [
+    "creation",
+    "review"
+  ]
+}

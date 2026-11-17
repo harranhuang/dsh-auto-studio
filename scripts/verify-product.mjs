@@ -4,10 +4,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  BUNDLED_SKILL_IDS,
   GATEWAY_CONTRACT,
-  OFFICIAL_SKILLS,
   PRODUCT,
+  SKILL_CATEGORIES,
+  SKILL_FAMILIES,
+  SKILL_TIERS,
   UPSTREAM_BASELINE,
+  defaultSkillBinding,
 } from '../packages/ent-bundle/product.js'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -26,7 +30,17 @@ assert(GATEWAY_CONTRACT.defaultMode === 'managed', 'default gateway must be mana
 assert(GATEWAY_CONTRACT.managed.upstreamBaseUrl === 'https://api.tokence.co', 'managed upstream drifted')
 assert(GATEWAY_CONTRACT.managed.userEditable === false, 'managed gateway must not be user editable')
 assert(GATEWAY_CONTRACT.customer.adminGrantRequired === true, 'customer gateway must require admin grant')
-assert(OFFICIAL_SKILLS.some(skill => skill.id === 'novel-chapter' && skill.stage === 'available'), 'novel skill missing')
+assert(GATEWAY_CONTRACT.managed.upstreamApiBase === 'https://api.tokence.co/v1', 'Tokence API base drifted')
+assert(GATEWAY_CONTRACT.managed.textModel === 'gemini-3.8-flash', 'text model drifted')
+assert(Object.keys(SKILL_TIERS).join() === 'lite,standard,full', 'skill tiers must be lite/standard/full')
+for (const family of SKILL_FAMILIES) {
+  assert(SKILL_CATEGORIES.some(category => category.id === family.category), `family ${family.id} has unknown category`)
+  assert(family.tiers.every(tier => SKILL_TIERS[tier.tier] && tier.skillId && tier.release), `family ${family.id} has an invalid tier`)
+  assert(new Set(family.tiers.map(tier => tier.tier)).size === family.tiers.length, `family ${family.id} repeats a tier`)
+}
+assert(BUNDLED_SKILL_IDS.join() === 'tokence-webnovel', 'P1 must ship exactly the novel skill')
+assert(defaultSkillBinding('novel')['novel-writing']?.skillId === 'tokence-webnovel', 'novel default skill binding')
+for (const skillId of BUNDLED_SKILL_IDS) await readFile(path.join(root, 'packages', 'ent-bundle', 'skills', skillId, 'SKILL.md'))
 
 const bundlePackage = JSON.parse(await readFile(path.join(root, 'packages', 'ent-bundle', 'package.json'), 'utf8'))
 assert(bundlePackage.files.includes('product.js'), 'product contract is not included in the bundle')
@@ -54,6 +68,6 @@ for (const value of [PRODUCT.name, PRODUCT.attribution, UPSTREAM_BASELINE.ref, G
 console.log('ok: product identity')
 console.log('ok: immutable upstream baseline')
 console.log('ok: managed/customer gateway contract')
-console.log('ok: official skill catalog')
+console.log('ok: official skill catalog (category → family → tier)')
 console.log('ok: repeatable desktop white-label patch + brand assets')
 

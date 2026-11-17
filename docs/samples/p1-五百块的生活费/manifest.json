@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-11-17T03:36:06.359Z",
+  "draft": true,
+  "project": {
+    "title": "五百块的生活费",
+    "type": "short",
+    "style": "dushi",
+    "perspective": "first_person",
+    "stage": "S4",
+    "target_chars": 11500
+  },
+  "stats": {
+    "chars": 2083,
+    "scenes": 3,
+    "paragraphs": 53,
+    "avg_paragraph_chars": 39.3,
+    "avg_sentence_chars": 22.9,
+    "dialogue_ratio": 0.1776,
+    "first_person_ratio": 0.8721,
+    "ai_hit_total": 1
+  },
+  "files": [
+    {
+      "path": "全文.md",
+      "role": "full-text",
+      "sha256": "7f314509fb3e3713c4673e8d14e9ebcdf13fdd176ba93c29992caa4c93d4d2d3",
+      "bytes": 7227
+    },
+    {
+      "path": "07-投稿包.md",
+      "role": "submission",
+      "sha256": "f84d7ce3ec84ee65cd5295c043a4690dacc47b41c50e2ecf6e929ae09da02814",
+      "bytes": 2026
+    },
+    {
+      "path": "00-项目说明.md",
+      "role": "project-guide",
+      "sha256": "e9e8652f956c5051c10b37a3087b9d2e06ad76942f69b86210875f340ceaf663",
+      "bytes": 4026
+    }
+  ]
+}

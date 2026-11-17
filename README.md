@@ -721,28 +721,18 @@ P7 之后才考虑更多模型、配音/音乐增强、多集批量、高级画�
 
 ## 7. 当前代码的处置
 
-截至本基线，仓库中已有的 `packages/ent-bundle` 是 **DeepSeek 阶段的技术原型**，不是已完成的 P7 产品。
+DeepSeek 阶段的原型已在 P0、P1 中逐块替换完毕。`packages/ent-bundle` 现在只包含 P1 小说生产线：项目注册表、小说数据层、技能确定性检查与导出、官方技能提供方、Agent 预设工具和工作台。
 
-可以保留并参考：
-
-- DSH bundle / preset / client slot 的装配方式；
-- HTTP 路由鉴权模式；
-- 候选稿、采纳、历史和 diff 的交互思路；
-- 图片、TTS、任务和资产的概念验证；
-- 数据层冒烟脚本中的基础用例；
-- `docs/01-architecture-teardown.zh.md` 的竞品研究。
-
-不得直接继承为正式架构：
+已移除、后续阶段不得原样恢复：
 
 - 本地可修改的 `ENT_*_BASE_URL` 与上游 Key；
-- 自写的无锁 JSON 任务/成本账本；
+- 自写的无锁 JSON 任务/成本账本，以及旧图像、TTS、任务队列模块（P4/P5 按当时的网关与任务协议重新实现）；
 - 直接复制技能到用户 `$DSH_HOME/skills`；
-- 允许 Agent 任意覆盖正式文档的通用写工具；
-- 以 Host cwd 代替 DSH workspace/session 作用域；
-- 将“语法检查和数据层 happy path 通过”视为 DSH 产品集成完成；
-- 在没有真实 Agent 闭环时继续添加视频、TTS 或企业级基础设施。
+- 允许 Agent 任意覆盖正式稿的通用写工具；
+- 以 Host cwd 作为项目根目录；
+- 将“语法检查和数据层 happy path 通过”视为 DSH 产品集成完成。
 
-现有代码的迁移原则：按 P0–P4 的真实需求逐块复用，不进行一次大而全的“完美重构”。
+`docs/01-architecture-teardown.zh.md` 的竞品研究仍可参考。
 
 ---
 
@@ -849,9 +839,9 @@ Git 规则：
 
 ## 11. 当前状态与唯一下一步
 
-当前状态：**P0 已于 2026-11-16 全面完成并通过 Windows 桌面真机验收；现在进入 P1 小说核心闭环。**
+当前状态：**P0 已于 2026-11-16 完成；P1 已于 2026-11-17 完成并通过真实模型样板验收。现在进入 P2 云端控制面。**
 
-当前唯一允许进入的开发阶段：**P1：小说 Agent、小说技能包与专业小说工作台。**
+当前唯一允许进入的开发阶段：**P2：云端控制面、卡密与管理员后台。**
 
 已经确定：
 
@@ -860,9 +850,9 @@ Git 规则：
 3. 首个真实样板为小说，小说验收后进入 AI 漫剧；
 4. 默认使用橙果AI托管网关，管理员可为指定企业开放自有网关；
 5. 官方技能市场、管理员后台和右侧媒体画廊属于产品核心范围；
-6. **技能按三层架构**：Category（品类）→ Family（同目的不同版本）→ Version（具体版本），UI 提前预留可扩展槽位；
+6. **技能目录结构**：品类 → 家族 → 档位（轻量/通用/满血）→ 发行版。用户在项目里为每个家族选一个档位，发行版由官方更新；
 7. **技能知识产权保护**：P1 小说用完整本地 SKILL 先跑通流程；P2 起 AI 漫剧技能采用”薄壳本地 + 云端执行”，核心提示词只在云端参与模型调用，不下发到客户端；
-8. **Tokence API Key 只在云端**：P1 开发期用本地 `.env.local`（不提交 Git），P2 起迁移到云端服务器环境变量，客户端不持有上游主 Key；
+8. **Tokence API Key 只在云端**：P1 开发期 Key 只在本机未跟踪的环境文件中，通过凭据引用 `TOKENCE_API_KEY` 读取；P2 起迁移到云端服务器环境变量，客户端不持有上游主 Key。Tokence 接口基址为 `https://api.tokence.co/v1`，文本模型 `gemini-3.8-flash`；
 9. **桌面技术栈确认**：沿用 DSH 官方 Electron 44 + electron-builder，不换 Tauri；
 10. **管理员后台推荐选型**：Refine + Ant Design + Hono/Fastify + PostgreSQL。
 
@@ -886,9 +876,20 @@ P0 完成证据：
 - 已关闭并重启桌面进程，再次进入橙果AI后仍恢复同一项目及其 Workspace/Session 绑定；
 - 真机验收截图与逐项证据记录在 `docs/06-p0-implementation-log.zh.md`。
 
+P1 完成证据（详见 [docs/07-p1-implementation-log.zh.md](./docs/07-p1-implementation-log.zh.md)）：
+
+- Agent 默认模型经 `llm-pi-ai` 的 `tokence` 路由调用 `gemini-3.8-flash`，密钥只通过凭据引用读取，仓库内无密钥（检查脚本扫描）；
+- 官方小说技能 `tokence-webnovel` 原文未改，经正式技能提供方只向当前项目绑定的会话暴露；技能脚本改写为 Node，用户无需 Python；
+- 小说生产线按技能 S0–S6 阶段与 G0–G5 门禁运行：门禁只由用户在工作台批准，产物须保留模板结构且填完，修改已批准产物使门禁失效，正文先候选后采纳并保留历史；
+- Agent 工具不含批准、采纳、写正式稿、通用写文件和 shell；
+- 工作台提供驾驶舱、设定与大纲、正文与审阅（逐行对比）、导出交付、官方技能市场（品类 → 家族 → 三档）；不出现图片、视频、Base URL、API Key 入口；
+- 真实样板「五百块的生活费」经聊天界面与工作台完成：立项 → 概念（选 A）→ 人物 → 16 场大纲 → 3 场候选 → 审阅采纳 → 导出；Host 重启后新会话能准确汇报进度；
+- 样板共 33 次模型调用、约 36.1 万 token（输入 25.9 万、输出 1.9 万、缓存命中 8.3 万），全部为 `tokence / gemini-3.8-flash`；
+- `node scripts/check.mjs` 与 `node scripts/verify-product.mjs` 全部通过。
+
 logo、主色可先使用占位方案，不得因此阻塞核心开发。
 
-P1 只推进小说核心闭环；不提前开发视频、TTS、复杂质量门、企业权限或其他后置能力。
+P2 范围见第 6 节；进入 P2 前需要的输入见第 10 节「P2 前」。P2 不提前开发 AI 漫剧、图像、视频或 TTS。
 
 ---
 
@@ -903,6 +904,7 @@ P1 只推进小说核心闭环；不提前开发视频、TTS、复杂质量门�
 - 开发环境研究：[docs/03-dev-env-and-windows.zh.md](./docs/03-dev-env-and-windows.zh.md)
 - 第二轮需求对齐与工作台方向：[docs/05-product-alignment-and-ui-direction.zh.md](./docs/05-product-alignment-and-ui-direction.zh.md)
 - P0 实施记录：[docs/06-p0-implementation-log.zh.md](./docs/06-p0-implementation-log.zh.md)
+- P1 实施记录：[docs/07-p1-implementation-log.zh.md](./docs/07-p1-implementation-log.zh.md)
 
 ---
 

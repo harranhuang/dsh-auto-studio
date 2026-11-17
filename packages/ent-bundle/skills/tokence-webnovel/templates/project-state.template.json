@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "title": "{{TITLE}}",
+  "type": "{{TYPE}}",
+  "style": "{{STYLE}}",
+  "target_chars": {{TARGET_CHARS}},
+  "perspective": "{{PERSPECTIVE}}",
+  "stage": "S0",
+  "gates": {
+    "G0": {"approved": false, "approved_by": "", "approved_at": ""},
+    "G1": {"approved": false, "approved_by": "", "approved_at": ""},
+    "G2": {"approved": false, "approved_by": "", "approved_at": ""},
+    "G3": {"approved": false, "approved_by": "", "approved_at": ""},
+    "G4": {"approved": false, "approved_by": "", "approved_at": ""},
+    "G5": {"approved": false, "approved_by": "", "approved_at": ""}
+  },
+  "selected_option_id": "",
+  "created_at": "{{CREATED_AT}}",
+  "updated_at": "{{CREATED_AT}}",
+  "notes": ""
+}

@@ -14,6 +14,7 @@
 | [04-windows-smoke.md](./04-windows-smoke.md) | Windows 办公室电脑的安装/冒烟/回滚清单 | 交付前真机验收 |
 | [05-product-alignment-and-ui-direction.zh.md](./05-product-alignment-and-ui-direction.zh.md) | 第二轮需求对齐、参考工作台取舍、桌面端与管理员后台方向、JSON/CSV 结论 | 解释当前产品决策和界面方向 |
 | [06-p0-implementation-log.zh.md](./06-p0-implementation-log.zh.md) | P0 已完成项、自动校验证据、真机待办与环境约束 | 跟踪当前实施进度 |
+| [07-p1-implementation-log.zh.md](./07-p1-implementation-log.zh.md) | P1 交付内容、自动校验、真实模型样板与 Token 用量 | 跟踪当前实施进度 |
 
 ## 三句话结论
 

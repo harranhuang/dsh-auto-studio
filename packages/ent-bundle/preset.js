@@ -1,426 +1,226 @@
 /**
- * ent-bundle：橙果AI preset 的伴生插件（P0）。
+ * ent-bundle：橙果AI preset 的伴生插件（P1）。
  *
- * 只把业务工具注册在「文娱工作台」preset 作用域内：其他模式的会话看不到
- * ent_* 工具，减少上下文占用与误用。
+ * 只在「橙果AI」preset 作用域内注册：
+ *   - 官方技能提供方（技能只在橙果AI会话里可见）；
+ *   - 小说生产线业务工具。
  *
- * 数据/路由仍由 Host 半（index.js）提供；本文件只做工具注册。
+ * 工具边界：
+ *   - Agent 可以读状态、读写阶段产物、推进阶段、保存场景候选稿、运行检查、导出、保存审稿报告；
+ *   - Agent 不能批准门禁、不能采纳候选稿、不能直接写正式正文——这些只在工作台由用户操作。
  */
+import { getActiveProject, getProject, listProjects } from './lib/projects.js'
 import {
-  acceptCandidate,
-  bindProjectContext,
-  createProject,
-  exportNovel,
-  exportStoryboardCsv,
-  listAssets,
-  listCandidates,
-  listChapterHistory,
-  listProjects,
-  listReviews,
-  projectOverview,
-  getActiveProject,
-  readCandidate,
-  readChapter,
-  readDoc,
-  rollbackChapter,
-  rejectCandidate,
-  saveCandidate,
-  saveChapter,
-  saveDoc,
-  setActiveProject,
-} from './lib/projects.js'
-import { generateImage, imageProviderStatus } from './lib/images.js'
-import { generateSpeech, ttsProviderStatus } from './lib/audio.js'
-import { runConsistencyChecks } from './lib/checks.js'
-import {
-  cancelGenerationTask,
-  getGenerationTask,
-  listGenerationTasks,
-  retryGenerationTask,
-  startGenerationTask,
-} from './lib/tasks.js'
+  ARTIFACTS,
+  listSceneCandidates,
+  novelStatus,
+  readArtifact,
+  readScene,
+  readSceneCandidate,
+  saveArtifact,
+  saveSceneCandidate,
+  setStage,
+} from './lib/novel.js'
+import { analyzeText, checkNovel } from './lib/novel-checks.js'
+import { exportNovelDelivery } from './lib/novel-export.js'
+import { createNovelProject, saveNovelReview } from './lib/novel-project.js'
+import { registerOfficialSkills } from './lib/skills.js'
 
 export const name = 'ent-tools'
 
-/** 工具注册表由宿主提供；preset 作用域决定可见性。 */
-export const inject = ['tools']
+export const inject = ['tools', 'skills']
 
 const TEXT_OUTPUT = {
   schema: { type: 'object', additionalProperties: true },
   render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
 }
 
-const P0_READ_DOC_KINDS = ['world', 'characters', 'outline', 'chapter', 'review']
-const P0_WRITE_DOC_KINDS = ['world', 'characters', 'outline', 'review']
+const ARTIFACT_KEYS = Object.keys(ARTIFACTS)
 
-const TOOL_DEFS = [
+/** 未显式给 projectId 时使用工作台当前项目；两者都没有则报错，绝不猜测。 */
+async function resolveProjectId(projectId) {
+  if (typeof projectId === 'string' && projectId) {
+    await getProject(projectId)
+    return projectId
+  }
+  const active = await getActiveProject()
+  if (!active.projectId) throw new Error('no active project: ask the user to select or create a novel project in the 橙果AI workbench, or call ent_novel_create')
+  return active.projectId
+}
+
+const PROJECT_ID = { type: 'string', description: 'Project id (p-xxxxxxxx). Omit to use the workbench active project.' }
+
+export const TOOL_DEFS = [
   {
-    name: 'ent_project_create',
-    description: 'Create a novel project workspace. P0/P1 expose novels only.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Project title (1..80 characters).' },
-        type: { type: 'string', enum: ['novel'], description: 'Project type; must be novel in P0/P1.' },
-      },
-      required: ['title', 'type'],
-    },
-    async execute(args) { return createProject({ title: args.title, type: 'novel' }) },
+    name: 'ent_novel_status',
+    description: 'Read the active novel project: stage S0–S6, gates G0–G5 (user-approved only), bound official skill, artifacts with unfilled placeholders, accepted scenes, pending scene candidates, targets and the next stage/gate. Call this first in every turn.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID } },
+    async execute(args) { return novelStatus(await resolveProjectId(args.projectId)) },
   },
   {
-    name: 'ent_project_list',
-    description: 'List existing entertainment projects in the workspace.',
-    parameters: {
-      type: 'object',
-      properties: { type: { type: 'string', enum: ['novel'], description: 'Optional type filter.' } },
-    },
-    async execute(args) {
-      const projects = await listProjects()
-      return { projects: args.type ? projects.filter(project => project.type === args.type) : projects }
-    },
-  },
-  {
-    name: 'ent_project_overview',
-    description: 'Read one project overview: chapters, candidates (pending counts) and storyboards.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return projectOverview(args.projectId) },
-  },
-  {
-    name: 'ent_project_active_get',
-    description: 'Read the active Chengguo AI project shared by the desktop workbench and Agent.',
+    name: 'ent_novel_list',
+    description: 'List novel projects in the workbench.',
     parameters: { type: 'object', properties: {} },
-    async execute() { return getActiveProject() },
-  },
-  {
-    name: 'ent_project_activate',
-    description: 'Set the active project shared by the desktop workbench and Agent.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
+    async execute() {
+      const active = await getActiveProject()
+      const projects = (await listProjects()).filter(project => project.type === 'novel')
+      return { activeProjectId: active.projectId, projects: projects.map(project => ({ id: project.id, title: project.title, updatedAt: project.updatedAt })) }
     },
-    async execute(args) { return setActiveProject(args.projectId) },
   },
   {
-    name: 'ent_project_bind_context',
-    description: 'Bind a project to real DSH workspace/session identifiers. Omit unknown fields instead of inventing values.',
+    name: 'ent_novel_create',
+    description: 'Create a NEW novel project and make it active. Only call this when ent_novel_status reports no active project, or when the user explicitly asks for another, separate work. Never call it to start writing in the project the user already opened.',
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string' },
-        workspaceId: { type: 'string' },
-        workspacePath: { type: 'string' },
-        sessionId: { type: 'string' },
+        title: { type: 'string', description: 'Work title, 1..80 characters.' },
+        length: { type: 'string', enum: ['short', 'medium'], description: 'short 8000–15000 / medium 30000–50000 Chinese characters.' },
+        style: { type: 'string', enum: ['zhihu', 'miniprogram', 'dushi'], description: 'Writing style.' },
+        perspective: { type: 'string', enum: ['first_person', 'third_person_limited'] },
+        confirmNewWork: { type: 'boolean', description: 'Must be true when a project is already active: the user explicitly asked for a separate new work.' },
       },
-      required: ['projectId'],
-    },
-    async execute(args) { return bindProjectContext(args) },
-  },
-  {
-    name: 'ent_doc_read',
-    description: 'Read one structured document of a project (world bible, characters, outline, chapter, episode, storyboard, review).',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        kind: { type: 'string', enum: P0_READ_DOC_KINDS },
-        name: { type: 'string', description: 'Document name for chapter/review.' },
-      },
-      required: ['projectId', 'kind'],
+      required: ['title', 'length', 'style'],
     },
     async execute(args) {
-      if (!P0_READ_DOC_KINDS.includes(args.kind)) throw new Error('document kind is not available in the current product stage')
-      return readDoc({ projectId: args.projectId, kind: args.kind, name: args.name })
+      const active = await getActiveProject()
+      if (active.projectId && args.confirmNewWork !== true) {
+        const current = await getProject(active.projectId)
+        throw new Error(`project "${current.title}" (${current.id}) is already active; work in it via ent_novel_status. Only pass confirmNewWork=true if the user explicitly asked for a separate new work.`)
+      }
+      return createNovelProject({ title: args.title, length: args.length, style: args.style, perspective: args.perspective, activate: true })
     },
   },
   {
-    name: 'ent_doc_save',
-    description: 'Create or replace novel planning/review data. Formal chapters are excluded: save a candidate and wait for explicit acceptance.',
+    name: 'ent_novel_artifact_read',
+    description: 'Read one stage artifact in full (brief 01, concepts 02, characters 03, outline 04, submission 07, selfcheck 08, coldread 09).',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, artifact: { type: 'string', enum: ARTIFACT_KEYS } },
+      required: ['artifact'],
+    },
+    async execute(args) { return readArtifact({ projectId: await resolveProjectId(args.projectId), artifact: args.artifact }) },
+  },
+  {
+    name: 'ent_novel_artifact_save',
+    description: 'Replace one stage artifact. First call ent_novel_artifact_read and edit THAT text: keep every "## " heading and every "- **字段**：" line exactly, replace only the 待填写 values. Saves that drop template headings or fields are rejected. The previous version is kept in history; changing an artifact revokes the gate that approved it and all later gates. The result reports unfilledLines still left.',
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string' },
-        kind: { type: 'string', enum: P0_WRITE_DOC_KINDS },
-        name: { type: 'string', description: 'Required for review documents.' },
-        content: { description: 'Structured JSON value.' },
+        projectId: PROJECT_ID,
+        artifact: { type: 'string', enum: ARTIFACT_KEYS },
+        content: { type: 'string', description: 'Complete markdown file content.' },
       },
-      required: ['projectId', 'kind', 'content'],
+      required: ['artifact', 'content'],
+    },
+    async execute(args) { return saveArtifact({ projectId: await resolveProjectId(args.projectId), artifact: args.artifact, content: args.content }) },
+  },
+  {
+    name: 'ent_novel_stage_set',
+    description: 'Move the project to a stage. Advancing is one step at a time and requires the stage gate to be approved by the user in the workbench; moving back is always allowed.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, stage: { type: 'string', enum: ['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6'] } },
+      required: ['stage'],
+    },
+    async execute(args) { return setStage({ projectId: await resolveProjectId(args.projectId), stage: args.stage }) },
+  },
+  {
+    name: 'ent_scene_candidate_save',
+    description: 'Save the prose of one scene (正文/第NN场) as a pending candidate for the user to review. Never writes formal text. Available from stage S4. One scene per call.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: PROJECT_ID,
+        scene: { type: 'integer', description: 'Scene number matching the outline (1-based).' },
+        content: { type: 'string', description: 'Scene markdown, starting with "# 第NN场 标题".' },
+        note: { type: 'string', description: 'One line: what this draft does or changes.' },
+      },
+      required: ['scene', 'content'],
+    },
+    async execute(args) { return saveSceneCandidate({ projectId: await resolveProjectId(args.projectId), scene: args.scene, content: args.content, note: args.note }) },
+  },
+  {
+    name: 'ent_scene_candidates_list',
+    description: 'List scene candidates (pending / accepted / rejected / superseded) without their full text.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, status: { type: 'string', enum: ['pending', 'accepted', 'rejected', 'superseded'] } },
+    },
+    async execute(args) { return { candidates: await listSceneCandidates({ projectId: await resolveProjectId(args.projectId), status: args.status }) } },
+  },
+  {
+    name: 'ent_scene_candidate_read',
+    description: 'Read one scene candidate with full text, including the reason if the user rejected it.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, candidateId: { type: 'string' } },
+      required: ['candidateId'],
+    },
+    async execute(args) { return readSceneCandidate({ projectId: await resolveProjectId(args.projectId), candidateId: args.candidateId }) },
+  },
+  {
+    name: 'ent_scene_read',
+    description: 'Read the accepted formal text of one scene.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, scene: { type: 'integer' } },
+      required: ['scene'],
+    },
+    async execute(args) { return readScene({ projectId: await resolveProjectId(args.projectId), scene: args.scene }) },
+  },
+  {
+    name: 'ent_novel_check',
+    description: 'Run the skill\'s deterministic checks (structure, word counts, scene sequence, placeholders, perspective, gates). Passing does not mean the writing is good.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, stage: { type: 'string', enum: ['S0', 'S1', 'S2', 'S3', 'S4', 'S5', 'S6'], description: 'Defaults to the current stage.' } },
+    },
+    async execute(args) { return checkNovel({ projectId: await resolveProjectId(args.projectId), stage: args.stage }) },
+  },
+  {
+    name: 'ent_novel_stats',
+    description: 'Describe a text: character count, paragraph/sentence length, dialogue ratio, first-person ratio, repeated 4-grams, AI-cliché hits. Descriptive only. Pass scene for one accepted scene, or candidateId for one candidate.',
+    parameters: {
+      type: 'object',
+      properties: { projectId: PROJECT_ID, scene: { type: 'integer' }, candidateId: { type: 'string' } },
     },
     async execute(args) {
-      if (!P0_WRITE_DOC_KINDS.includes(args.kind)) throw new Error('formal chapters must use the candidate acceptance flow')
-      return saveDoc({ projectId: args.projectId, kind: args.kind, name: args.name, content: args.content })
+      const projectId = await resolveProjectId(args.projectId)
+      if (args.candidateId) return analyzeText((await readSceneCandidate({ projectId, candidateId: args.candidateId })).content)
+      if (args.scene) return analyzeText((await readScene({ projectId, scene: args.scene })).content)
+      const status = await novelStatus(projectId)
+      const texts = []
+      for (const scene of status.scenes) texts.push((await readScene({ projectId, scene: scene.scene })).content)
+      return analyzeText(texts.join('\n\n'))
     },
   },
   {
-    name: 'ent_chapter_candidate_save',
-    description: 'Save a candidate draft for a chapter. Never overwrites the official chapter; the author must accept it.',
+    name: 'ent_novel_review_save',
+    description: 'Save a mode-B review report (markdown, following the skill review template) under reviews/.',
     parameters: {
       type: 'object',
       properties: {
-        projectId: { type: 'string' },
-        chapter: { type: 'string', description: 'Chapter name, e.g. ch-001.' },
-        content: { type: 'string', description: 'Markdown draft content.' },
-        note: { type: 'string', description: 'Short note about this draft (what changed and why).' },
+        projectId: PROJECT_ID,
+        name: { type: 'string', description: 'Short file stem, e.g. review-r1.' },
+        content: { type: 'string' },
+        conclusion: { type: 'string', enum: ['通过', '有条件通过', '返修后复验', '不通过'] },
       },
-      required: ['projectId', 'chapter', 'content'],
+      required: ['name', 'content', 'conclusion'],
     },
-    async execute(args) { return saveCandidate({ projectId: args.projectId, chapter: args.chapter, content: args.content, note: args.note }) },
-  },
-  {
-    name: 'ent_chapter_candidates_list',
-    description: 'List candidate drafts of a project, optionally filtered by chapter or status.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        chapter: { type: 'string' },
-        status: { type: 'string', enum: ['pending', 'accepted', 'rejected'] },
-      },
-      required: ['projectId'],
-    },
-    async execute(args) { return { candidates: await listCandidates({ projectId: args.projectId, chapter: args.chapter, status: args.status }) } },
-  },
-  {
-    name: 'ent_chapter_candidate_read',
-    description: 'Read one candidate draft with its full markdown content.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return readCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
-  },
-  {
-    name: 'ent_chapter_candidate_accept',
-    description: 'Accept a pending candidate: write it to the official chapter, keep the previous version in history.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return acceptCandidate({ projectId: args.projectId, candidateId: args.candidateId }) },
-  },
-  {
-    name: 'ent_chapter_candidate_reject',
-    description: 'Reject a pending candidate with an optional reason.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, candidateId: { type: 'string' }, reason: { type: 'string' } },
-      required: ['projectId', 'candidateId'],
-    },
-    async execute(args) { return rejectCandidate({ projectId: args.projectId, candidateId: args.candidateId, reason: args.reason }) },
+    async execute(args) { return saveNovelReview({ projectId: await resolveProjectId(args.projectId), name: args.name, content: args.content, conclusion: args.conclusion }) },
   },
   {
     name: 'ent_novel_export',
-    description: 'Export all official chapters of a project into exports/novel.md.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return exportNovel(args.projectId) },
-  },
-  {
-    name: 'ent_storyboard_export_csv',
-    description: 'Export one storyboard JSON into a shot-table CSV under exports/.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, name: { type: 'string', description: 'Storyboard name, e.g. ep-001.' } },
-      required: ['projectId', 'name'],
-    },
-    async execute(args) { return exportStoryboardCsv({ projectId: args.projectId, name: args.name }) },
-  },
-  {
-    name: 'ent_image_generate',
-    description: 'Generate one image through the configured OpenAI-compatible image provider, save it as a project asset, and record cost in the run ledger.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        prompt: { type: 'string', description: 'Image prompt.' },
-        name: { type: 'string', description: 'Asset id / file stem, e.g. cover-001 or chr-linxia.' },
-        size: { type: 'string', description: 'Optional size, e.g. 1024x1024.' },
-      },
-      required: ['projectId', 'prompt', 'name'],
-    },
-    async execute(args) { return generateImage({ projectId: args.projectId, prompt: args.prompt, name: args.name, size: args.size }) },
-  },
-  {
-    name: 'ent_assets_list',
-    description: 'List generated/imported image assets of a project, including prompt, model and cost metadata.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return { assets: await listAssets(args.projectId), provider: imageProviderStatus() } },
-  },
-  {
-    name: 'ent_reviews_list',
-    description: 'List review results stored under reviews/ for a project.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' } },
-      required: ['projectId'],
-    },
-    async execute(args) { return { reviews: await listReviews(args.projectId) } },
-  },
-  {
-    name: 'ent_tts_generate',
-    description: 'Generate a voice-over (TTS) clip through the configured OpenAI-compatible provider, save it as an audio asset, and record cost in the run ledger.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        text: { type: 'string', description: 'Voice-over text (max 5000 characters).' },
-        name: { type: 'string', description: 'Asset id / file stem, e.g. vo-ep001-001 or linxia-line01.' },
-        voice: { type: 'string', description: 'Optional voice id (provider specific); defaults to ENT_TTS_VOICE.' },
-      },
-      required: ['projectId', 'text', 'name'],
-    },
-    async execute(args) { return generateSpeech({ projectId: args.projectId, text: args.text, name: args.name, voice: args.voice }) },
-  },
-  {
-    name: 'ent_tts_status',
-    description: 'Report whether the TTS provider is configured, plus model/voice/cost/budget defaults.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
-    async execute() { return ttsProviderStatus() },
-  },
-  {
-    name: 'ent_task_start',
-    description: 'Queue a background image or TTS generation task (survives as a task record; poll with ent_task_get/list).',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        kind: { type: 'string', enum: ['image', 'tts'] },
-        name: { type: 'string', description: 'Asset id / file stem.' },
-        prompt: { type: 'string', description: 'Image prompt (kind=image).' },
-        text: { type: 'string', description: 'Voice-over text (kind=tts).' },
-        voice: { type: 'string', description: 'Optional TTS voice id.' },
-        size: { type: 'string', description: 'Optional image size.' },
-      },
-      required: ['projectId', 'kind', 'name'],
-    },
-    async execute(args) {
-      const params = { name: args.name, prompt: args.prompt, text: args.text, voice: args.voice, size: args.size }
-      return startGenerationTask({ projectId: args.projectId, kind: args.kind, params })
-    },
-  },
-  {
-    name: 'ent_task_list',
-    description: 'List generation tasks of a project, optionally filtered by status.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed', 'cancelled'] },
-      },
-      required: ['projectId'],
-    },
-    async execute(args) { return { tasks: await listGenerationTasks(args.projectId, { status: args.status }) } },
-  },
-  {
-    name: 'ent_task_get',
-    description: 'Read one generation task by id.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
-      required: ['projectId', 'taskId'],
-    },
-    async execute(args) { return getGenerationTask(args.projectId, args.taskId) },
-  },
-  {
-    name: 'ent_task_cancel',
-    description: 'Cancel a queued or running generation task.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
-      required: ['projectId', 'taskId'],
-    },
-    async execute(args) { return cancelGenerationTask(args.projectId, args.taskId) },
-  },
-  {
-    name: 'ent_task_retry',
-    description: 'Retry a failed or cancelled generation task with the same parameters (creates a new task).',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, taskId: { type: 'string' } },
-      required: ['projectId', 'taskId'],
-    },
-    async execute(args) { return retryGenerationTask(args.projectId, args.taskId) },
-  },
-  {
-    name: 'ent_check_consistency',
-    description: 'Run deterministic consistency checks (no model call) and save the report under reviews/consistency-<scope>.json.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        scope: { type: 'string', enum: ['all', 'novel', 'drama'], description: 'Check scope, default all.' },
-      },
-      required: ['projectId'],
-    },
-    async execute(args) { return runConsistencyChecks({ projectId: args.projectId, scope: args.scope ?? 'all' }) },
-  },
-  {
-    name: 'ent_chapter_history_list',
-    description: 'List history snapshots of one chapter.',
-    parameters: {
-      type: 'object',
-      properties: { projectId: { type: 'string' }, name: { type: 'string' } },
-      required: ['projectId', 'name'],
-    },
-    async execute(args) { return { history: await listChapterHistory({ projectId: args.projectId, name: args.name }) } },
-  },
-  {
-    name: 'ent_chapter_rollback',
-    description: 'Restore one chapter from a history snapshot (current version is snapshotted first).',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        name: { type: 'string' },
-        file: { type: 'string', description: 'History file name from ent_chapter_history_list.' },
-      },
-      required: ['projectId', 'name', 'file'],
-    },
-    async execute(args) { return rollbackChapter({ projectId: args.projectId, name: args.name, file: args.file }) },
+    description: 'Build the delivery package in 交付/ (全文.md, 投稿包, 项目说明, manifest.json with SHA-256) from accepted scenes. Available from S4; before S6 with G5 approved the package is marked draft.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID } },
+    async execute(args) { return exportNovelDelivery(await resolveProjectId(args.projectId)) },
   },
 ]
 
-const P0_TOOL_NAMES = new Set([
-  'ent_project_create',
-  'ent_project_list',
-  'ent_project_overview',
-  'ent_project_active_get',
-  'ent_project_activate',
-  'ent_project_bind_context',
-  'ent_doc_read',
-  'ent_doc_save',
-  'ent_chapter_candidate_save',
-  'ent_chapter_candidates_list',
-  'ent_chapter_candidate_read',
-  'ent_chapter_candidate_accept',
-  'ent_chapter_candidate_reject',
-  'ent_novel_export',
-  'ent_reviews_list',
-  'ent_check_consistency',
-  'ent_chapter_history_list',
-  'ent_chapter_rollback',
-])
-
 export function apply(ctx) {
-  const definitions = TOOL_DEFS.filter(definition => P0_TOOL_NAMES.has(definition.name))
-  for (const definition of definitions) {
+  registerOfficialSkills(ctx)
+  for (const definition of TOOL_DEFS) {
     ctx.effect(() => ctx.tools.register({ ...definition, output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] P0 preset tools registered: ${definitions.length}`)
+  ctx.logger?.info?.(`[ent-bundle] P1 preset ready: ${TOOL_DEFS.length} novel tools + official skills`)
 }
