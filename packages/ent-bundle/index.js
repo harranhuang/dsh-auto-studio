@@ -1,11 +1,14 @@
 /**
- * ent-bundle：橙果AI Host 半（P1）。
+ * ent-bundle：橙果AI Host 半（P2）。
  *
  * 职责：工作台 HTTP 路由 /api/ent-studio/*。
  *   - 读写都调用 lib/ 中与 Agent 工具相同的业务函数；
  *   - 门禁批准、候选稿采纳/拒绝、正式正文编辑只在这里提供（即只有用户能做）；
+ *   - 账户、卡密激活与授权状态经 lib/cloud.js 与橙果AI云端交互；未授权或离线时工作台写操作被拒绝；
  *   - 业务工具与官方技能在 preset 作用域的 ./preset.js 里注册。
  */
+import { readFileSync } from 'node:fs'
+
 import {
   bindProjectContext,
   getActiveProject,
@@ -35,11 +38,21 @@ import {
 import { analyzeText, checkNovel } from './lib/novel-checks.js'
 import { exportNovelDelivery } from './lib/novel-export.js'
 import { createNovelProject } from './lib/novel-project.js'
-import { GATEWAY_CONTRACT, PRODUCT, SKILL_CATEGORIES, SKILL_FAMILIES, SKILL_TIERS, UPSTREAM_BASELINE } from './product.js'
+import { CloudClient, CloudError, cloudBaseUrl, guardModelRequest } from './lib/cloud.js'
+import { setCloudClient } from './lib/cloud-state.js'
+import { CLOUD_CONTRACT, PRODUCT, SKILL_CATEGORIES, SKILL_FAMILIES, SKILL_TIERS, UPSTREAM_BASELINE } from './product.js'
 
 export const name = 'ent-bundle'
 
-export const inject = ['webServer', 'connection']
+export const inject = {
+  webServer: { required: true },
+  connection: { required: true },
+  credentials: { required: false },
+  pluginManager: { required: false },
+  agentDefaultModel: { required: false },
+}
+
+const APP_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 const API_PREFIX = '/api/ent-studio'
 const MAX_BODY = 2_000_000
@@ -68,27 +81,29 @@ async function readJsonBody(req) {
 }
 
 /**
- * 网关状态。P1 开发期直连 Tokence：密钥由 Host 环境提供，这里只报告“是否已配置”，不回传任何密钥内容。
- * P2 起改为探测橙果AI云端。
- *
- * modelRoute 读取真实生效的默认模型：用户层补丁（例如旧版 DSH 首次登录写入的 deepseek-account）
- * 会覆盖 bundle 层，此时 Agent 不会走橙果托管路由，状态必须如实显示为未连接。
+ * 网关状态（工作台右栏与锁屏用）。只报告状态，不回传任何令牌。
+ * 读取真实生效的默认模型：托管账户若被用户层配置改走其他路由，如实显示“模型路由被覆盖”。
  */
-function gatewayStatus(ctx) {
-  const cloud = Boolean(process.env.CHENGGUO_CLOUD_BASE_URL)
-  const devDirect = Boolean(process.env.TOKENCE_API_KEY)
+function gatewayStatus(ctx, cloud) {
+  const snapshot = cloud.snapshot()
   const selection = ctx?.get?.('agentDefaultModel')?.currentSelection?.()
-  const routed = !selection || selection.provider === GATEWAY_CONTRACT.managed.route
-  const configured = (cloud || devDirect) && routed
+  const customer = snapshot.gatewayMode === 'customer'
+  const routed = customer || !selection || selection.provider === CLOUD_CONTRACT.route
+  const configured = !snapshot.locked && routed
+  const label = snapshot.lockReason === 'offline' ? '云端未连接'
+    : snapshot.lockReason === 'signed-out' ? '未登录'
+    : snapshot.lockReason === 'starting' ? '正在连接'
+    : snapshot.locked ? '授权无效'
+    : !routed ? '模型路由被覆盖'
+    : customer ? '企业自有网关' : '橙果AI托管'
   return {
-    mode: GATEWAY_CONTRACT.defaultMode,
+    mode: snapshot.gatewayMode,
     configured,
-    channel: cloud ? 'cloud' : devDirect ? 'dev-direct' : 'none',
-    connectionState: configured ? 'configured' : 'unconfigured',
-    label: !routed ? '模型路由被覆盖' : cloud ? '托管服务已配置' : devDirect ? '开发直连已配置' : '服务未连接',
-    model: selection?.model ?? GATEWAY_CONTRACT.managed.textModel,
+    channel: customer ? 'customer' : 'cloud',
+    label,
+    model: customer ? (selection?.model ?? '自选模型') : (selection?.model ?? CLOUD_CONTRACT.textModel),
     routeOverridden: !routed,
-    customerGatewayAllowed: false,
+    customerGatewayAllowed: customer,
   }
 }
 
@@ -96,13 +111,32 @@ function skillCatalog() {
   return { tiers: SKILL_TIERS, categories: SKILL_CATEGORIES, families: SKILL_FAMILIES }
 }
 
-/** 工作台由当前用户操作；P1 无账户体系时以“作者”记录批准人，P2 起换成授权账户名。 */
-function approverName(body) {
-  const name = String(body?.approvedBy ?? '').trim()
-  return name || '作者'
+/** 批准人 = 当前登录账户的用户名（不信任客户端传来的名字）。 */
+function approverName(cloud) {
+  return cloud.snapshot().account?.username || '作者'
 }
 
+/** 锁定时仍可访问的路由：状态与登录激活。其余写操作在锁定时一律拒绝。 */
+const OPEN_ROUTES = new Set([
+  'GET /ping', 'GET /bootstrap', 'GET /cloud/status',
+  'POST /cloud/login', 'POST /cloud/register', 'POST /cloud/logout', 'POST /cloud/activate', 'POST /cloud/retry',
+])
+
 export function apply(ctx) {
+  const cloud = new CloudClient(ctx, { appVersion: APP_VERSION })
+  setCloudClient(cloud)
+  ctx.effect(() => {
+    void cloud.start().catch(error => ctx.logger?.warn?.('[ent-bundle] cloud start: ' + (error?.message ?? error)))
+    return () => { cloud.stop(); setCloudClient(undefined) }
+  }, 'ent-studio: cloud client')
+
+  // 每次模型调用发出前：未授权或离线拒绝；托管账户只能走 chengguo 路由。
+  // waterfall 监听器就地修改 headers 后调用 next()（next 不接收参数）。
+  ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+    guardModelRequest(cloud, request, headers)
+    return next()
+  })
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
@@ -122,7 +156,41 @@ export function apply(ctx) {
         const route = `${method} /${parts.map((part, index) => (parts[0] === 'projects' && index === 1) || (index === 3 && ID_SEGMENTS.includes(parts[2])) ? ':' : part).join('/')}`
         const projectId = parts[0] === 'projects' ? parts[1] : undefined
 
+        // 未登录、无有效卡或连不上云端时，工作台只读不写（与 Agent 无法调用模型一致）。
+        if (!OPEN_ROUTES.has(route) && method !== 'GET' && cloud.snapshot().locked) {
+          sendJson(res, 402, { ok: false, error: '橙果AI未授权或云端未连接，暂不能操作', cloud: cloud.snapshot() })
+          return
+        }
+
         switch (route) {
+          case 'GET /cloud/status':
+            sendJson(res, 200, { ok: true, cloud: cloud.snapshot(), gateway: gatewayStatus(ctx, cloud) })
+            return
+          case 'POST /cloud/register':
+          case 'POST /cloud/login': {
+            const body = await readJsonBody(req)
+            await cloudCall(res, cloud, () => (route === 'POST /cloud/login' ? cloud.login(body) : cloud.register(body)))
+            return
+          }
+          case 'POST /cloud/logout':
+            await cloudCall(res, cloud, () => cloud.logout())
+            return
+          case 'POST /cloud/activate': {
+            const body = await readJsonBody(req)
+            await cloudCall(res, cloud, async () => ({ entitlement: await cloud.activate(String(body.code ?? '')) }))
+            return
+          }
+          case 'POST /cloud/retry':
+            await cloudCall(res, cloud, () => cloud.refresh())
+            return
+          case 'POST /cloud/password': {
+            const body = await readJsonBody(req)
+            await cloudCall(res, cloud, () => cloud.changePassword(body))
+            return
+          }
+          case 'GET /cloud/ledger':
+            await cloudCall(res, cloud, async () => ({ ledger: await cloud.ledger() }))
+            return
           case 'GET /ping':
             sendJson(res, 200, { ok: true, service: PRODUCT.id, stage: PRODUCT.stage, root: projectsRoot(), time: new Date().toISOString() })
             return
@@ -131,9 +199,10 @@ export function apply(ctx) {
               ok: true,
               product: PRODUCT,
               upstream: { ref: UPSTREAM_BASELINE.ref, commit: UPSTREAM_BASELINE.commit },
-              gateway: gatewayStatus(ctx),
+              gateway: gatewayStatus(ctx, cloud),
+              cloud: cloud.snapshot(),
               activeProject: await getActiveProject(),
-              skills: skillCatalog(),
+              skills: await liveSkillCatalog(cloud),
             })
             return
           case 'GET /active-project':
@@ -190,7 +259,7 @@ export function apply(ctx) {
           }
           case 'POST /projects/:/gates/:/approve': {
             const body = await readJsonBody(req)
-            sendJson(res, 200, { ok: true, state: await approveGate({ projectId, gate: parts[3], approvedBy: approverName(body), selectedOptionId: body.selectedOptionId }) })
+            sendJson(res, 200, { ok: true, state: await approveGate({ projectId, gate: parts[3], approvedBy: approverName(cloud), selectedOptionId: body.selectedOptionId }) })
             return
           }
           case 'POST /projects/:/gates/:/revoke':
@@ -254,5 +323,27 @@ export function apply(ctx) {
     },
   }), 'ent-studio: /api/ent-studio routes')
 
-  ctx.logger?.info?.(`[ent-bundle] ${PRODUCT.name} ${PRODUCT.stage} ready (gateway: ${gatewayStatus(ctx).label})`)
+  ctx.logger?.info?.('[ent-bundle] ' + PRODUCT.name + ' ' + PRODUCT.stage + ' ready (cloud: ' + cloudBaseUrl() + ')')
+}
+
+/** 调用云端并把结果连同最新状态返回；云端错误转成中文提示，不暴露令牌。 */
+async function cloudCall(res, cloud, fn) {
+  try {
+    const result = await fn()
+    sendJson(res, 200, { ok: true, ...(result && typeof result === 'object' ? result : {}), cloud: cloud.snapshot() })
+  } catch (error) {
+    const status = error instanceof CloudError ? (error.status || 503) : 400
+    sendJson(res, status, { ok: false, error: String(error?.message ?? error), code: error?.code, cloud: cloud.snapshot() })
+  }
+}
+
+/**
+ * 技能目录以云端为准（上下架由管理员后台决定）；连不上云端时用本地目录作结构参照，
+ * 此时工作台整体锁定，不会据此启用技能。
+ */
+async function liveSkillCatalog(cloud) {
+  if (!cloud.snapshot().locked) {
+    try { return await cloud.skills() } catch { /* 退回本地目录 */ }
+  }
+  return skillCatalog()
 }

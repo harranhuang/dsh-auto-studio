@@ -25,7 +25,8 @@
 
 - Agent 没有批准门禁、采纳候选稿、写正式正文的工具，也没有通用写文件工具和 shell。
 - 技能只对当前项目绑定的会话可见；没有当前项目时技能目录为空。
-- 所有接口经过 DSH 会话鉴权。`product.js` 与补丁文件中不得写入任何 API Key；模型密钥只通过凭据引用 `TOKENCE_API_KEY` 读取。
+- 所有接口经过 DSH 会话鉴权。`product.js` 与补丁文件中不得写入任何 API Key。托管模型路由 `chengguo` 只通过凭据引用 `CHENGGUO_ACCESS_TOKEN` 读取当前登录用户的短期令牌；上游 Key 只在云端。
+- 未登录、无有效卡或连不上云端时，整个应用被锁屏覆盖，Agent 工具与模型调用都被拒绝（不设离线宽限）。
 - 项目存放在 `$ENT_STUDIO_ROOT`，未设置时为 `$DSH_HOME/chengguo-projects`。
 
 ## 校验

@@ -10,7 +10,21 @@ export const PRODUCT = Object.freeze({
   englishName: 'Chengguo AI',
   attribution: '基于 DeepSeek Harness 构建',
   attributionEnglish: 'Built on DeepSeek Harness',
-  stage: 'P1',
+  stage: 'P2',
+})
+
+/**
+ * 橙果AI云端契约（P2）。
+ *
+ * 桌面端只认识这个地址；Tokence 主 Key 只在云端（管理员后台设置），客户端拿到的是
+ * 每个账户自己的短期访问令牌，经凭据引用 CHENGGUO_ACCESS_TOKEN 注入模型路由 `chengguo`。
+ */
+export const CLOUD_CONTRACT = Object.freeze({
+  baseUrl: 'https://api.orange.tokence.cn',
+  llmBase: 'https://api.orange.tokence.cn/v1/llm',
+  route: 'chengguo',
+  textModel: 'gemini-3.8-flash',
+  accessTokenRef: 'CHENGGUO_ACCESS_TOKEN',
 })
 
 export const UPSTREAM_BASELINE = Object.freeze({
@@ -27,16 +41,18 @@ export const GATEWAY_CONTRACT = Object.freeze({
   defaultMode: 'managed',
   modes: ['managed', 'customer'],
   managed: Object.freeze({
-    provider: 'tokence',
-    upstreamBaseUrl: 'https://api.tokence.co',
-    upstreamApiBase: 'https://api.tokence.co/v1',
-    route: 'tokence',
+    provider: 'chengguo',
+    route: 'chengguo',
     textModel: 'gemini-3.8-flash',
+    /** 上游由云端持有，客户端不知道也不需要知道。 */
+    upstream: 'cloud',
     userEditable: false,
   }),
   customer: Object.freeze({
     adminGrantRequired: true,
     userEditableAfterGrant: true,
+    /** 企业自有网关账户在「模型设置」页添加自己的 OpenAI 兼容供应商。 */
+    settingsSurface: 'ui-settings-models',
   }),
 })
 
@@ -47,7 +63,8 @@ export const GATEWAY_CONTRACT = Object.freeze({
  * - 家族是同一用途的能力（例如「漫剧剧本」）；一个项目在每个家族里只启用一个档位。
  * - 档位是用户可选的能力/成本等级：lite 轻量、standard 通用、full 满血。
  * - 发行版是档位内的具体版本；用户选档位，发行版由官方更新。
- * - delivery：bundled 表示正文随客户端分发；cloud 表示正文只在橙果云端执行（P2 起）。
+ * - delivery：bundled 表示正文随客户端分发；cloud 表示正文只在橙果云端执行（P3 起）。
+ * - 上下架由云端技能目录（管理员后台）决定；本地目录是离线时的结构参照。
  */
 export const SKILL_TIERS = Object.freeze({
   lite: Object.freeze({ label: '轻量版', cost: '低', note: '速度快、消耗少，适合试写和快速迭代。' }),

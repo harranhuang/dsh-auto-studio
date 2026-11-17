@@ -216,7 +216,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!response.ok) {
       const text = await response.text().catch(() => '')
       await billing.release(usageId, { errorCode: `upstream_${response.status}`, latencyMs: Date.now() - started })
-      request.log.warn({ status: response.status, model: model.id }, 'upstream error')
+      // 上游错误体只含错误类型/说明，不含提示词；截断后记入日志便于排障，不回传给客户端。
+      request.log.warn({ status: response.status, model: model.id, upstream: text.slice(0, 500) }, 'upstream error')
       // 透传上游的错误码类别（限流、上下文超长等），但不透传上游原文以免泄露路由细节。
       const status = response.status === 429 ? 429 : response.status === 400 ? 400 : 502
       return reply.status(status).send({ error: { code: `upstream_${response.status}`, message: upstreamMessage(response.status, text) } })

@@ -56,13 +56,19 @@ export class Upstream {
   }
 }
 
-/** 预扣金额：输入估算 + 请求的最大输出（不超过模型上限）。 */
+/**
+ * 预扣金额：输入估算 + 模型最大输出。
+ *
+ * 不按请求里的 max_tokens 预扣：实测 gemini-3.8-flash 的思考 Token 不受 max_tokens 约束
+ * （请求 200，实际计费输出 829）。按模型上限预扣，结算时多退，避免低余额账户被少扣。
+ * 转发给上游的 max_tokens 仍取请求值（不超过模型上限）。
+ */
 export function estimateHold(model: ModelRow, body: ChatBody): { amount: number; maxOutput: number } {
   const requested = Number(body.max_completion_tokens ?? body.max_tokens ?? 0)
   const maxOutput = Math.min(requested > 0 ? requested : model.max_output_tokens, model.max_output_tokens)
   const chars = JSON.stringify(body.messages ?? []).length + JSON.stringify(body.tools ?? []).length
   const inputTokens = Math.ceil(chars / CHARS_PER_TOKEN_ESTIMATE) + 64
-  return { amount: textCharge(model, { inputTokens, outputTokens: maxOutput }), maxOutput }
+  return { amount: textCharge(model, { inputTokens, outputTokens: model.max_output_tokens }), maxOutput }
 }
 
 export interface ChatBody {

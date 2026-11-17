@@ -35,7 +35,7 @@ async function rejects(fn, pattern, label) {
 }
 
 // 1) 语法与 JSON
-const sources = ['index.js', 'preset.js', 'client.js', 'product.js', 'lib/projects.js', 'lib/novel.js', 'lib/novel-checks.js', 'lib/novel-export.js', 'lib/novel-project.js', 'lib/skills.js']
+const sources = ['index.js', 'preset.js', 'client.js', 'product.js', 'lib/projects.js', 'lib/novel.js', 'lib/novel-checks.js', 'lib/novel-export.js', 'lib/novel-project.js', 'lib/skills.js', 'lib/cloud.js', 'lib/cloud-state.js']
 for (const file of sources) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)
@@ -55,12 +55,18 @@ ok('json')
   const client = readFileSync(path.join(bundle, 'client.js'), 'utf8')
   if (!client.includes('sidebar.brand.mark') || !client.includes('retainedBy?.mainView')) fail('brand slots or Host binding missing')
   const gateway = readFileSync(path.join(bundle, 'gateway.patch.yml'), 'utf8')
-  if (!/baseURL: https:\/\/api\.tokence\.co\/v1/.test(gateway)) fail('Tokence route baseURL')
-  if (!/apiKeyEnv: TOKENCE_API_KEY/.test(gateway)) fail('Tokence route must use a credential reference')
-  if (!/provider: tokence\r?\n\s+model: gemini-3\.8-flash/.test(gateway)) fail('default model must be tokence/gemini-3.8-flash')
+  if (!/baseURL: https:\/\/api\.orange\.tokence\.cn\/v1\/llm/.test(gateway)) fail('managed route must point at the Chengguo cloud proxy')
+  if (!/apiKeyEnv: CHENGGUO_ACCESS_TOKEN/.test(gateway)) fail('managed route must use the per-user access token reference')
+  if (!/provider: chengguo\r?\n\s+model: gemini-3\.8-flash/.test(gateway)) fail('default model must be chengguo/gemini-3.8-flash')
+  // 发行包里不得出现开发直连：任何指向 Tokence 上游的地址或 TOKENCE_API_KEY 引用都不允许。
+  const shipped = ['gateway.patch.yml', 'cordis.patch.yml', 'presets/ent.patch.yml', 'index.js', 'preset.js', 'client.js', 'product.js', 'lib/cloud.js', 'lib/cloud-state.js']
+  for (const file of shipped) {
+    const text = readFileSync(path.join(bundle, file), 'utf8')
+    if (/api\.tokence\.co\b|TOKENCE_API_KEY/.test(text)) fail(`${file} still references the Tokence upstream (dev-direct bypass)`)
+  }
   const pkg = JSON.parse(readFileSync(path.join(bundle, 'package.json'), 'utf8'))
   if (!pkg.dsh.bundle.patch.includes('./gateway.patch.yml') || !pkg.files.includes('gateway.patch.yml')) fail('gateway patch not shipped')
-  ok('product shell + Tokence route via credential reference')
+  ok('product shell + managed route via Chengguo cloud, no dev-direct bypass')
 }
 
 // 2.5) 仓库中不得出现上游密钥
@@ -199,6 +205,75 @@ try {
   await projects.setActiveProject(id)
   if (invalidations < 1) fail('active project change must invalidate the skill catalog')
   ok('official skill provider: bound-only catalog, runtime adapter, original untouched')
+
+  // 6) 云端客户端（P2）：锁定判定、模型请求守卫、网关模式切换插件行。用假的凭据存储与插件管理器，不联网。
+  {
+    const cloudModule = await load('lib/cloud.js')
+    const state = await load('lib/cloud-state.js')
+    const records = new Map()
+    const refs = new Map()
+    const plugins = new Map(cloudModule.CUSTOMER_GATEWAY_ROWS.map(id => [id, false]))
+    const saved = []
+    let selection = { provider: 'someone-else', model: 'x' }
+    const fakeCtx = {
+      logger: { warn() {} },
+      get(name) {
+        if (name === 'credentials') return {
+          async readRecord(key) { return records.get(key) },
+          async modifyRecord(key, mutate) { const next = await mutate(records.get(key)); if (next) records.set(key, next); return next },
+          async deleteRecord(key) { records.delete(key) },
+          async set(ref, value) { refs.set(ref, value) },
+          async unset(ref) { refs.delete(ref) },
+        }
+        if (name === 'pluginManager') return {
+          async listPlugins() { return [...plugins].map(([id, enabled]) => ({ entryId: `e-${id}`, patchId: id, enabled })) },
+          async setPluginEnabled(entryId, enabled) { plugins.set(entryId.slice(2), enabled); return {} },
+        }
+        if (name === 'agentDefaultModel') return { currentSelection: () => selection, async saveSelection(next) { saved.push(next); selection = next } }
+        return undefined
+      },
+    }
+    const client = new cloudModule.CloudClient(fakeCtx, { appVersion: '9.9.9' })
+    state.setCloudClient(client)
+    const headers = () => new Headers()
+
+    client.set({ phase: 'signed-out' })
+    if (!client.snapshot().locked || client.snapshot().lockReason !== 'signed-out') fail('signed-out must lock')
+    await rejects(async () => cloudModule.guardModelRequest(client, { provider: 'chengguo' }, headers()), /登录/, 'model call while signed out')
+    await rejects(async () => state.requireUnlocked(), /登录/, 'Agent tool while signed out')
+
+    client.set({ phase: 'offline', error: 'x' })
+    if (client.snapshot().lockReason !== 'offline') fail('offline must lock (no offline grace)')
+    await rejects(async () => cloudModule.guardModelRequest(client, { provider: 'chengguo' }, headers()), /连不上/, 'model call while offline')
+
+    client.set({ phase: 'ready', entitlement: { active: false, reason: 'expired' }, gatewayMode: 'managed' })
+    if (client.snapshot().lockReason !== 'expired') fail('expired card must lock')
+
+    client.set({ phase: 'ready', entitlement: { active: true }, gatewayMode: 'managed' })
+    if (client.snapshot().locked) fail('active card must unlock')
+    state.requireUnlocked()
+    const managedHeaders = cloudModule.guardModelRequest(client, { provider: 'chengguo', purpose: 'agent' }, headers())
+    if (managedHeaders.get('x-chengguo-app-version') !== '9.9.9') fail('managed calls carry the app version')
+    await rejects(async () => cloudModule.guardModelRequest(client, { provider: 'my-own-gateway' }, headers()), /托管/, 'managed account cannot use another provider')
+
+    await client.applyGatewayMode('customer')
+    if (![...plugins.values()].every(Boolean)) fail('customer mode must enable the model settings surface')
+    client.set({ gatewayMode: 'customer' })
+    if (cloudModule.guardModelRequest(client, { provider: 'my-own-gateway' }, headers()).get('x-chengguo-app-version')) fail('own-gateway calls must not carry Chengguo headers')
+    client.set({ gatewayMode: 'managed' })
+
+    await client.applyGatewayMode('managed')
+    if ([...plugins.values()].some(Boolean)) fail('managed mode must hide the model settings surface')
+    if (saved.at(-1)?.provider !== 'chengguo') fail('switching back to managed restores the chengguo default model')
+
+    await client.storeAccess({ accessToken: 'tok-1', accessExpiresAt: new Date(Date.now() + 600000).toISOString() })
+    if (refs.get('CHENGGUO_ACCESS_TOKEN') !== 'tok-1') fail('access token is written to the credential reference the route reads')
+    await client.writeSession({ refreshToken: 'r-1' })
+    await client.clearSession()
+    if (refs.has('CHENGGUO_ACCESS_TOKEN') || records.size) fail('logout must clear the stored session and token')
+    state.setCloudClient(undefined)
+    ok('cloud client: lock reasons, model-request guard, gateway mode toggles, token storage')
+  }
 } finally {
   await rm(tempRoot, { recursive: true, force: true })
 }

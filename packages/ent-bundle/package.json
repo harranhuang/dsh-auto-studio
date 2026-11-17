@@ -1,9 +1,9 @@
 {
   "name": "@dsh-auto-studio/ent-bundle",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
-  "description": "橙果AI P1 小说生产线 Agent 与工作台",
+  "description": "橙果AI 小说生产线 Agent、工作台与云端授权",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

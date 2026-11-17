@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import {
   BUNDLED_SKILL_IDS,
+  CLOUD_CONTRACT,
   GATEWAY_CONTRACT,
   PRODUCT,
   SKILL_CATEGORIES,
@@ -27,11 +28,15 @@ assert(/^[a-f0-9]{40}$/.test(UPSTREAM_BASELINE.commit), 'upstream commit must be
 assert(/^https:\/\/codeload\.github\.com\//.test(UPSTREAM_BASELINE.sourceArchiveUrl), 'upstream source archive URL missing')
 assert(/^[a-f0-9]{64}$/.test(UPSTREAM_BASELINE.sourceArchiveSha256), 'upstream source archive hash must be immutable')
 assert(GATEWAY_CONTRACT.defaultMode === 'managed', 'default gateway must be managed')
-assert(GATEWAY_CONTRACT.managed.upstreamBaseUrl === 'https://api.tokence.co', 'managed upstream drifted')
+// P2：托管模式经橙果AI云端；客户端不知道上游地址，也不持有上游 Key。
+assert(CLOUD_CONTRACT.baseUrl === 'https://api.orange.tokence.cn', 'cloud API base drifted')
+assert(CLOUD_CONTRACT.llmBase === 'https://api.orange.tokence.cn/v1/llm', 'cloud LLM proxy base drifted')
+assert(CLOUD_CONTRACT.route === 'chengguo' && GATEWAY_CONTRACT.managed.route === 'chengguo', 'managed route must be chengguo')
+assert(GATEWAY_CONTRACT.managed.upstream === 'cloud', 'managed upstream must be held by the cloud')
+assert(!JSON.stringify({ CLOUD_CONTRACT, GATEWAY_CONTRACT }).includes('api.tokence.co'), 'client contract must not know the upstream address')
 assert(GATEWAY_CONTRACT.managed.userEditable === false, 'managed gateway must not be user editable')
 assert(GATEWAY_CONTRACT.customer.adminGrantRequired === true, 'customer gateway must require admin grant')
-assert(GATEWAY_CONTRACT.managed.upstreamApiBase === 'https://api.tokence.co/v1', 'Tokence API base drifted')
-assert(GATEWAY_CONTRACT.managed.textModel === 'gemini-3.8-flash', 'text model drifted')
+assert(GATEWAY_CONTRACT.managed.textModel === 'gemini-3.8-flash' && CLOUD_CONTRACT.textModel === 'gemini-3.8-flash', 'text model drifted')
 assert(Object.keys(SKILL_TIERS).join() === 'lite,standard,full', 'skill tiers must be lite/standard/full')
 for (const family of SKILL_FAMILIES) {
   assert(SKILL_CATEGORIES.some(category => category.id === family.category), `family ${family.id} has unknown category`)
@@ -61,7 +66,7 @@ for (const asset of ['chengguo-icon.svg', 'chengguo-icon.png', 'chengguo-icon-18
 }
 
 const readme = await readFile(path.join(root, 'README.md'), 'utf8')
-for (const value of [PRODUCT.name, PRODUCT.attribution, UPSTREAM_BASELINE.ref, GATEWAY_CONTRACT.managed.upstreamBaseUrl]) {
+for (const value of [PRODUCT.name, PRODUCT.attribution, UPSTREAM_BASELINE.ref, CLOUD_CONTRACT.baseUrl.replace('https://', '')]) {
   assert(readme.includes(value), `README missing ${value}`)
 }
 

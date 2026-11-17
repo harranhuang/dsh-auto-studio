@@ -1,12 +1,15 @@
 /**
- * 橙果AI官方技能提供方（P1）。
+ * 橙果AI官方技能提供方（P2）。
  *
  * 通过 DSH 正式的 ctx.skills.registerProvider 暴露随包技能；由于本模块在「橙果AI」preset
  * 作用域内挂载，技能只出现在橙果AI会话里，不写入用户的 $DSH_HOME/skills。
  *
- * 当前只提供 delivery=bundled 的技能。P2 起 delivery=cloud 的技能不在本地提供正文，
+ * 当前只提供 delivery=bundled 的技能。P3 起 delivery=cloud 的技能不在本地提供正文，
  * 而是以云端执行工具的形式出现（见 README 2.5.1）。
+ *
+ * P2：未授权或离线时目录为空；管理员在后台下架的技能也不进入目录（以云端目录为准）。
  */
+import { cloudClient } from './cloud-state.js'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -123,9 +126,27 @@ export function registerOfficialSkills(ctx) {
  * 未启用的技能不进入模型上下文（README P1 验收条件）。
  */
 async function boundSkillIds() {
+  const client = cloudClient()
+  if (client?.snapshot?.().locked) return []
+  const listed = await cloudListedSkillIds(client)
   const active = await getActiveProject()
   if (!active.projectId) return []
   const project = await getProject(active.projectId)
   const bound = Object.values(project.skills ?? {}).map(entry => entry?.skillId).filter(Boolean)
-  return BUNDLED_SKILL_IDS.filter(skillId => bound.includes(skillId))
+  return BUNDLED_SKILL_IDS.filter(skillId => bound.includes(skillId) && (!listed || listed.has(skillId)))
+}
+
+/** 云端目录里仍在架的技能 id；拿不到时（例如测试环境没有云端客户端）返回 undefined，不做过滤。 */
+let listedCache = { at: 0, ids: undefined }
+async function cloudListedSkillIds(client) {
+  if (!client?.skills) return undefined
+  if (Date.now() - listedCache.at < 60_000) return listedCache.ids
+  try {
+    const catalog = await client.skills()
+    const ids = new Set(catalog.families.flatMap(family => family.tiers.map(tier => tier.skillId)))
+    listedCache = { at: Date.now(), ids }
+    return ids
+  } catch {
+    return listedCache.ids
+  }
 }

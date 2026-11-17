@@ -23,12 +23,15 @@ const config = loadConfig({
 /** 模拟上游：按请求返回 SSE 或 JSON，并记录收到的请求。 */
 const upstreamCalls: Array<{ url: string; auth: string; body: Record<string, unknown> }> = []
 let upstreamMode: 'ok' | 'fail' | 'no-usage' = 'ok'
+/** 上游响应延迟（毫秒）：并发测试用它让多个预扣真正重叠。 */
+let upstreamDelayMs = 0
 const mockFetch: typeof fetch = async (input, init) => {
   const url = String(input)
   const auth = String((init?.headers as Record<string, string>)?.authorization ?? '')
   if (url.endsWith('/models')) return Response.json({ data: [{ id: 'gemini-3.8-flash' }] })
   const body = JSON.parse(String(init?.body ?? '{}'))
   upstreamCalls.push({ url, auth, body })
+  if (upstreamDelayMs) await new Promise(resolve => setTimeout(resolve, upstreamDelayMs))
   if (upstreamMode === 'fail') return new Response('{"error":"boom"}', { status: 500 })
   const usage = upstreamMode === 'no-usage' ? undefined : { prompt_tokens: 1000, completion_tokens: 500, prompt_tokens_details: { cached_tokens: 200 } }
   if (!body.stream) return Response.json({ id: 'x', choices: [{ message: { role: 'assistant', content: '你好' } }], ...(usage ? { usage } : {}) })
@@ -296,14 +299,35 @@ describe('计费与代理', () => {
     const session = await register('mallory')
     await call('POST', '/v1/client/activate', { token: session.accessToken, body: { code: await newCard() } })
     const id = (await call('GET', '/v1/client/me', { token: session.accessToken })).json.account.id
-    // 预扣 = 输入估算 + 1000 输出 × 8 元/M ≈ 0.0085 元；给 0.012 元只够一次。
-    await admin('POST', `/accounts/${id}/balance`, { amountYuan: '0.012', reason: 'test' })
+    // 预扣 = 输入估算 + 模型最大输出 32768 × 8 元/M ≈ 0.2625 元；给 0.4 元只够一次。
+    await admin('POST', `/accounts/${id}/balance`, { amountYuan: '0.4', reason: 'test' })
     const request = () => call('POST', '/v1/llm/chat/completions', { token: session.accessToken, body: { model: 'gemini-3.8-flash', messages: [{ role: 'user', content: 'x' }], max_tokens: 1000 } })
+    // 上游慢一点，保证第一笔预扣在其余请求到达时仍未结算。
+    upstreamDelayMs = 300
     const results = await Promise.all([request(), request(), request()])
+    upstreamDelayMs = 0
     assert.equal(results.filter(result => result.status === 200).length, 1)
     assert.ok(results.filter(result => result.status === 402).length === 2)
     const balance = Number((await db.query<{ balance: number }>('SELECT balance FROM accounts WHERE id = $1', [id])).rows[0]!.balance)
     assert.ok(balance >= 0)
+  })
+
+  test('预扣按模型最大输出：即使请求 max_tokens 很小、实际输出超出，也足额结算', async () => {
+    const session = await register('nina')
+    await call('POST', '/v1/client/activate', { token: session.accessToken, body: { code: await newCard() } })
+    const id = (await call('GET', '/v1/client/me', { token: session.accessToken })).json.account.id
+    // 余额只够“小 max_tokens”的预扣（旧逻辑），不够模型最大输出的预扣：新逻辑应直接拒绝而不是少扣。
+    await admin('POST', `/accounts/${id}/balance`, { amountYuan: '0.01', reason: 'test' })
+    const tooLow = await call('POST', '/v1/llm/chat/completions', { token: session.accessToken, body: { model: 'gemini-3.8-flash', messages: [{ role: 'user', content: 'x' }], max_tokens: 10 } })
+    assert.equal(tooLow.status, 402)
+    // 余额充足时：上游实际输出 500（远超请求的 10），按实际全额计费，不受请求上限影响。
+    await admin('POST', `/accounts/${id}/balance`, { amountYuan: '1', reason: 'test' })
+    const ok = await call('POST', '/v1/llm/chat/completions', { token: session.accessToken, body: { model: 'gemini-3.8-flash', messages: [{ role: 'user', content: 'x' }], max_tokens: 10 } })
+    assert.equal(ok.status, 200)
+    assert.equal(upstreamCalls.at(-1)!.body.max_tokens, 10, '转发给上游的上限仍取请求值')
+    const usage = await admin('GET', `/usage?account=${id}&status=succeeded`)
+    assert.equal(usage.json.data[0].charged_yuan, '0.006')
+    assert.equal((await call('GET', '/v1/client/me', { token: session.accessToken })).json.balance.yuan, '1.004')
   })
 
   test('流水之和等于余额，没有遗留预扣', async () => {

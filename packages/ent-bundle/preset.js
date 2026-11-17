@@ -1,5 +1,5 @@
 /**
- * ent-bundle：橙果AI preset 的伴生插件（P1）。
+ * ent-bundle：橙果AI preset 的伴生插件（P2）。
  *
  * 只在「橙果AI」preset 作用域内注册：
  *   - 官方技能提供方（技能只在橙果AI会话里可见）；
@@ -7,8 +7,10 @@
  *
  * 工具边界：
  *   - Agent 可以读状态、读写阶段产物、推进阶段、保存场景候选稿、运行检查、导出、保存审稿报告；
- *   - Agent 不能批准门禁、不能采纳候选稿、不能直接写正式正文——这些只在工作台由用户操作。
+ *   - Agent 不能批准门禁、不能采纳候选稿、不能直接写正式正文——这些只在工作台由用户操作；
+ *   - 未登录、无有效卡或连不上云端时，所有工具直接返回原因，不做任何读写。
  */
+import { requireUnlocked } from './lib/cloud-state.js'
 import { getActiveProject, getProject, listProjects } from './lib/projects.js'
 import {
   ARTIFACTS,
@@ -217,10 +219,21 @@ export const TOOL_DEFS = [
   },
 ]
 
+/** 每个工具执行前先检查授权；锁定时不读不写，直接告诉 Agent 原因。 */
+function guarded(definition) {
+  return {
+    ...definition,
+    async execute(args, ...rest) {
+      requireUnlocked()
+      return definition.execute(args, ...rest)
+    },
+  }
+}
+
 export function apply(ctx) {
   registerOfficialSkills(ctx)
   for (const definition of TOOL_DEFS) {
-    ctx.effect(() => ctx.tools.register({ ...definition, output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
+    ctx.effect(() => ctx.tools.register({ ...guarded(definition), output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] P1 preset ready: ${TOOL_DEFS.length} novel tools + official skills`)
+  ctx.logger?.info?.(`[ent-bundle] P2 preset ready: ${TOOL_DEFS.length} novel tools + official skills`)
 }
