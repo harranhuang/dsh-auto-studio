@@ -16,6 +16,7 @@
 | [06-p0-implementation-log.zh.md](./06-p0-implementation-log.zh.md) | P0 已完成项、自动校验证据、真机待办与环境约束 | 跟踪当前实施进度 |
 | [07-p1-implementation-log.zh.md](./07-p1-implementation-log.zh.md) | P1 交付内容、自动校验、真实模型样板与 Token 用量 | 跟踪当前实施进度 |
 | [08-p2-implementation-log.zh.md](./08-p2-implementation-log.zh.md) | P2 云端 API、管理员后台、桌面端授权、部署与生产验收 | 跟踪当前实施进度 |
+| [09-p3-implementation-log.zh.md](./09-p3-implementation-log.zh.md) | P3 云端技能执行、AI 漫剧数据层与工作台、生产验收、三档位消耗对比、留到 P7 的异常 | 跟踪当前实施进度 |
 
 ## 三句话结论
 
