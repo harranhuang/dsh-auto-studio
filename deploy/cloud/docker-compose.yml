@@ -37,6 +37,10 @@ services:
       CHENGGUO_ADMIN_USERNAME: ${CHENGGUO_ADMIN_USERNAME:-admin}
       CHENGGUO_ADMIN_INITIAL_PASSWORD: ${CHENGGUO_ADMIN_INITIAL_PASSWORD:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # 云端技能正文目录：只存在于服务器（只读挂载），不进 Git、镜像或客户端包。
+      CHENGGUO_SKILLS_DIR: /skills
+    volumes:
+      - /opt/chengguo/skills:/skills:ro
     depends_on:
       chengguo-pg:
         condition: service_healthy
