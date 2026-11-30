@@ -297,7 +297,7 @@ export class CloudClient {
           'x-chengguo-app-version': this.appVersion,
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch {
       throw new CloudError(0, 'unreachable', '无法连接橙果AI云端，请检查网络')

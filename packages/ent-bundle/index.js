@@ -330,7 +330,7 @@ export function apply(ctx) {
         }
         sendJson(res, 404, { ok: false, error: 'not-found', path: url.pathname })
       } catch (error) {
-        sendJson(res, error?.status ?? 400, { ok: false, error: String(error?.message ?? error) })
+        sendJson(res, Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 400, { ok: false, error: String(error?.message ?? error) })
       }
     },
   }), 'ent-studio: /api/ent-studio routes')

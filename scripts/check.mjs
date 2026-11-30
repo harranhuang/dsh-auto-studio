@@ -268,6 +268,24 @@ try {
 
     await client.storeAccess({ accessToken: 'tok-1', accessExpiresAt: new Date(Date.now() + 600000).toISOString() })
     if (refs.get('CHENGGUO_ACCESS_TOKEN') !== 'tok-1') fail('access token is written to the credential reference the route reads')
+    // 回归：云端技能执行必须用长超时。曾经 request() 忽略 timeoutMs，15 秒就掐断，而云端会继续跑完并计费。
+    {
+      const timeouts = []
+      const realTimeout = AbortSignal.timeout
+      const realFetch = globalThis.fetch
+      AbortSignal.timeout = ms => { timeouts.push(ms); return realTimeout.call(AbortSignal, ms) }
+      globalThis.fetch = async () => Response.json({ text: 'ok', model: 'm', usage: { inputTokens: 1, outputTokens: 1 }, chargedYuan: '0' })
+      try {
+        await client.ledger()
+        await client.runSkill({ skillId: 'howhow-gpt-drama', stage: 'story', instruction: 'x', context: 'y' })
+      } finally {
+        AbortSignal.timeout = realTimeout
+        globalThis.fetch = realFetch
+      }
+      if (timeouts[0] !== 15000) fail(`ordinary cloud requests keep the 15 s timeout, got ${timeouts[0]}`)
+      if (!(timeouts[1] >= 290000)) fail(`skill runs must wait longer than the cloud 280 s limit, got ${timeouts[1]}`)
+      ok('cloud client: skill runs use the long timeout, ordinary requests keep 15 s')
+    }
     await client.writeSession({ refreshToken: 'r-1' })
     await client.clearSession()
     if (refs.has('CHENGGUO_ACCESS_TOKEN') || records.size) fail('logout must clear the stored session and token')
