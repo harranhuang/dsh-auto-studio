@@ -23,8 +23,12 @@ const ACCESS_REF = 'CHENGGUO_ACCESS_TOKEN'
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
 const HEARTBEAT_MS = 60 * 1000
 const REQUEST_TIMEOUT_MS = 15 * 1000
-/** 云端技能执行一次可能生成数分钟；云端自身上限 280 秒，这里留出余量。 */
-const SKILL_TIMEOUT_MS = 300 * 1000
+/** 云端技能执行一次可能生成数分钟，所以不在一条长连接里等：提交任务后用短请求轮询。 */
+const SKILL_POLL_MS = 3 * 1000
+/** 轮询总时长：云端对上游的等待上限是 280 秒，这里留出余量。 */
+const SKILL_JOB_MAX_MS = 6 * 60 * 1000
+/** 轮询时连续连不上云端的容忍次数；任何一次成功都会清零。 */
+const SKILL_POLL_MAX_UNREACHABLE = 20
 
 /** 云端地址：发行版固定为产品域名；开发时可用 CHENGGUO_CLOUD_BASE_URL 指向本机。 */
 export function cloudBaseUrl() {
@@ -77,6 +81,8 @@ export class CloudClient {
     this.timer = undefined
     this.refreshing = undefined
     this.accessExpiresAt = 0
+    /** 技能任务的轮询间隔（毫秒）；检查脚本里会调小。 */
+    this.skillPollMs = SKILL_POLL_MS
   }
 
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
@@ -161,8 +167,35 @@ export class CloudClient {
    * 云端技能执行：只提交任务说明与项目上下文，返回生成结果（text、model、usage、chargedYuan）。
    * 技能正文只在云端参与模型调用，不会出现在这里的返回值里，也就不会进入本地会话记录。
    */
-  async runSkill({ skillId, stage, instruction, context }) {
-    return this.request('POST', '/v1/client/skills/run', { skillId, stage, instruction, context }, await this.requireAccess(), SKILL_TIMEOUT_MS)
+  async runSkill(task) {
+    try {
+      return await this.runSkillJob(task)
+    } finally {
+      // 云端的预扣、结算或退款都已完成：立刻刷新余额，右栏不必等下一次 60 秒心跳（刷新失败不影响技能结果）。
+      void this.request('GET', '/v1/client/me', undefined, this.access).then(me => { if (me?.balance) this.set({ balance: me.balance }) }, () => {})
+    }
+  }
+
+  async runSkillJob({ skillId, stage, instruction, context }) {
+    const { jobId } = await this.request('POST', '/v1/client/skills/jobs', { skillId, stage, instruction, context }, await this.requireAccess())
+    if (!jobId) throw new CloudError(502, 'invalid_response', '云端没有返回任务号')
+    // 云端在后台跑完并结算；这里用短请求轮询。链路上任何一跳的空闲超时或断连，都不会再让已经付费的结果丢掉。
+    const deadline = Date.now() + SKILL_JOB_MAX_MS
+    let unreachable = 0
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, this.skillPollMs))
+      let job
+      try {
+        job = await this.request('GET', `/v1/client/skills/jobs/${encodeURIComponent(jobId)}`, undefined, await this.requireAccess())
+        unreachable = 0
+      } catch (error) {
+        if (error instanceof CloudError && error.code === 'unreachable' && ++unreachable <= SKILL_POLL_MAX_UNREACHABLE) continue
+        throw error
+      }
+      if (job?.status === 'done' && job.result) return job.result
+      if (job?.status === 'failed') throw new CloudError(Number(job.error?.status) || 502, job.error?.code ?? 'error', job.error?.message ?? '云端返回错误')
+    }
+    throw new CloudError(504, 'timeout', '等待云端结果超时，请稍后重试')
   }
 
   async skills() {

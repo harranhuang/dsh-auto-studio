@@ -16,6 +16,7 @@ import { loadConfig } from '../src/config.ts'
 import { type Database, openDatabase } from '../src/db.ts'
 import { HttpError } from '../src/errors.ts'
 import { TokenSigner } from '../src/security.ts'
+import { SkillJobs } from '../src/skill-jobs.ts'
 import { SkillLibrary } from '../src/skill-runner.ts'
 
 const SKILL = 'howhow-gpt-drama'
@@ -201,5 +202,81 @@ describe('云端技能执行', () => {
     const library = new SkillLibrary(tmp, plansDir)
     assert.ok(library.supports('evil', 'story'))
     assert.throws(() => library.system('evil', 'story'), (error: unknown) => error instanceof HttpError && error.code === 'skill_plan_invalid')
+  })
+
+  test('任务接口：提交立即返回任务号，轮询取回结果；只有提交者能取；同账户并发有上限；失败不扣费', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let outcome: 'ok' | 'fail' = 'ok'
+    const slow: typeof fetch = async input => {
+      if (String(input).endsWith('/models')) return Response.json({ data: [] })
+      await gate
+      if (outcome === 'fail') return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+      return Response.json({ choices: [{ message: { role: 'assistant', content: '慢结果' } }], usage: { prompt_tokens: 1000, completion_tokens: 500 } })
+    }
+    const env = {
+      CHENGGUO_SECRET_KEY: 'test-secret-key-test-secret-key-0123456789',
+      CHENGGUO_ADMIN_USERNAME: 'owner',
+      CHENGGUO_ADMIN_INITIAL_PASSWORD: 'owner-password-123',
+      TRUST_PROXY: 'false',
+      CHENGGUO_SKILLS_DIR: tmp,
+    } as NodeJS.ProcessEnv
+    const jobApp = await buildApp({ db, config: loadConfig(env), fetch: slow, version: 'test', skillJobs: { maxRunningPerAccount: 1 } })
+    const send = (method: 'GET' | 'POST', url: string, token?: string, payload?: unknown) => jobApp.inject({
+      method, url,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(payload ? { 'content-type': 'application/json' } : {}) },
+      ...(payload ? { payload: JSON.stringify(payload) } : {}),
+    })
+    const waitJob = async (token: string, id: string): Promise<Record<string, any>> => {
+      for (let i = 0; i < 150; i++) {
+        const json = JSON.parse((await send('GET', `/v1/client/skills/jobs/${id}`, token)).body) as Record<string, any>
+        if (json.status !== 'running') return json
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      throw new Error('job did not finish')
+    }
+    const other = await signUp('jobother', '1')
+    const start = Number(await balance(user.token))
+    try {
+      const submitted = await send('POST', '/v1/client/skills/jobs', user.token, task)
+      assert.equal(submitted.statusCode, 202, submitted.body)
+      const jobId = JSON.parse(submitted.body).jobId as string
+      assert.ok(jobId)
+      assert.deepEqual(JSON.parse((await send('GET', `/v1/client/skills/jobs/${jobId}`, user.token)).body), { status: 'running' })
+      assert.equal((await send('GET', `/v1/client/skills/jobs/${jobId}`, other.token)).statusCode, 404, '别人查不到')
+      assert.equal((await send('GET', `/v1/client/skills/jobs/${jobId}`)).statusCode, 401, '未登录不能查')
+      const crowded = await send('POST', '/v1/client/skills/jobs', user.token, task)
+      assert.equal(crowded.statusCode, 429)
+      assert.equal(JSON.parse(crowded.body).error.code, 'too_many_runs')
+
+      release()
+      const done = await waitJob(user.token, jobId)
+      assert.equal(done.status, 'done')
+      assert.equal(done.result.text, '慢结果')
+      assert.equal(done.result.chargedYuan, '0.006')
+      assert.ok(!JSON.stringify(done).includes('SECRET<'), '响应里不得出现技能正文')
+
+      outcome = 'fail'
+      const failedId = JSON.parse((await send('POST', '/v1/client/skills/jobs', user.token, task)).body).jobId as string
+      const failed = await waitJob(user.token, failedId)
+      assert.equal(failed.status, 'failed')
+      assert.equal(failed.error.code, 'upstream_500')
+      assert.equal(failed.error.status, 502)
+      assert.equal(failed.result, undefined)
+      assert.equal(Number((start - Number(await balance(user.token))).toFixed(6)), 0.006, '只有成功那次扣费，失败全额退回')
+    } finally {
+      await jobApp.close()
+    }
+  })
+
+  test('任务结果只在内存里保留一段时间，过期即删', async () => {
+    let clock = 1_000
+    const jobs = new SkillJobs({ keepMs: 500, now: () => clock })
+    const id = jobs.start('acc', async () => ({ text: 't', model: 'm', usage: { inputTokens: 1, outputTokens: 1, cachedTokens: 0 }, chargedYuan: '0' }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(jobs.get('acc', id)?.status, 'done')
+    assert.equal(jobs.get('other', id), undefined, '别的账户取不到')
+    clock += 501
+    assert.equal(jobs.get('acc', id), undefined, '过期即删')
   })
 })

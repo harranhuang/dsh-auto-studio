@@ -18,6 +18,7 @@ import type { Database } from './db.ts'
 import { HttpError } from './errors.ts'
 import { CARD_TYPES, type CardType, Licensing } from './licensing.ts'
 import { type ChatBody, SseUsageTap, Upstream, estimateHold, readUsage } from './proxy.ts'
+import { SkillJobs } from './skill-jobs.ts'
 import { MAX_INPUT_CHARS, SkillLibrary, isSkillStage, runSkill } from './skill-runner.ts'
 import { ALL_SKILL_IDS, catalogWith } from './skills.ts'
 
@@ -27,6 +28,8 @@ export interface AppDeps {
   /** 测试注入：替换上游 fetch。 */
   fetch?: typeof fetch
   version?: string
+  /** 测试注入：技能任务的保留时长与单账户并发上限。默认保留 15 分钟，每账户最多同时 2 个。 */
+  skillJobs?: { keepMs?: number; maxRunningPerAccount?: number }
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -38,6 +41,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const admins = new Admins(db, config, licensing.signer)
   const attempts = new Attempts(db)
   const skills = new SkillLibrary(config.skillsDir)
+  const skillJobs = new SkillJobs(deps.skillJobs)
 
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -253,8 +257,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply
   })
 
-  /** 云端技能执行：技能正文只在服务器参与模型调用，响应里只有生成结果。 */
-  app.post('/v1/client/skills/run', async (request) => {
+  /** 校验并整理一次技能执行请求；同步接口与任务接口共用。返回的 run 才真正调用模型。 */
+  const prepareSkillRun = async (request: FastifyRequest) => {
     const auth = await proxyAuth(request)
     const input = body<{ skillId?: string; stage?: string; instruction?: string; context?: string }>(request)
     const skillId = String(input.skillId ?? '')
@@ -265,11 +269,36 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!isSkillStage(stage) || !skills.supports(skillId, stage)) throw new HttpError(400, 'invalid_stage', '该技能没有这个阶段')
     if (!instruction || instruction.length > 4000) throw new HttpError(400, 'invalid_instruction', '任务说明为空或过长')
     if (instruction.length + context.length > MAX_INPUT_CHARS) throw new HttpError(413, 'context_too_large', '项目内容过长，请缩小范围后重试')
-    return runSkill(
-      { billing, upstream, library: skills, fetch: upstreamFetch, warn: message => app.log.warn(message) },
-      { accountId: auth.account.id, deviceId: auth.deviceId },
-      { skillId, stage, instruction, context, appVersion: String(request.headers['x-chengguo-app-version'] ?? '') },
-    )
+    const appVersion = String(request.headers['x-chengguo-app-version'] ?? '')
+    return {
+      accountId: auth.account.id,
+      run: () => runSkill(
+        { billing, upstream, library: skills, fetch: upstreamFetch, warn: message => app.log.warn(message) },
+        { accountId: auth.account.id, deviceId: auth.deviceId },
+        { skillId, stage, instruction, context, appVersion },
+      ),
+    }
+  }
+
+  /** 同步执行：技能正文只在服务器参与模型调用，响应里只有生成结果。耗时较长的生成请用下面的任务接口。 */
+  app.post('/v1/client/skills/run', async request => (await prepareSkillRun(request)).run())
+
+  /**
+   * 任务接口：提交后立即返回任务号，模型调用在后台跑完并结算；客户端用短请求轮询。
+   * 一次生成可能持续数分钟，长连接会被链路上的某一层切断（云端照常跑完并扣费，客户端却丢了结果），所以不在一条连接里等。
+   */
+  app.post('/v1/client/skills/jobs', async (request, reply) => {
+    const { accountId, run } = await prepareSkillRun(request)
+    const jobId = skillJobs.start(accountId, run, error => request.log.error({ err: error }, 'unhandled error in skill job'))
+    return reply.status(202).send({ jobId })
+  })
+
+  /** 查询任务：只有提交者本人能看到；只需登录，卡过期后也能取回已经付费的结果。 */
+  app.get<{ Params: { id: string } }>('/v1/client/skills/jobs/:id', async (request, reply) => {
+    const auth = await clientAuth(request)
+    const job = skillJobs.get(auth.account.id, request.params.id)
+    if (!job) throw new HttpError(404, 'job_not_found', '任务不存在或已过期，请重新发起')
+    return reply.header('cache-control', 'no-store').send(job)
   })
 
   /* ---------------------------------------------------------------- 管理员 */

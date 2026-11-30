@@ -268,23 +268,61 @@ try {
 
     await client.storeAccess({ accessToken: 'tok-1', accessExpiresAt: new Date(Date.now() + 600000).toISOString() })
     if (refs.get('CHENGGUO_ACCESS_TOKEN') !== 'tok-1') fail('access token is written to the credential reference the route reads')
-    // 回归：云端技能执行必须用长超时。曾经 request() 忽略 timeoutMs，15 秒就掐断，而云端会继续跑完并计费。
+    // 回归：技能执行不在一条长连接里等。提交任务后用短请求轮询：某次轮询连不上要重试，云端报告的失败要还原成带真实错误码的错误，每个请求仍是 15 秒超时。
+    // （曾经用 280 秒的非流式长请求，链路中某一层把它切断，云端照常跑完并扣费，客户端却丢了结果。）
     {
-      const timeouts = []
       const realTimeout = AbortSignal.timeout
       const realFetch = globalThis.fetch
+      const savedPoll = client.skillPollMs
+      const timeouts = []
+      const calls = []
+      const refreshes = []
+      let polls = 0
+      let mode = 'ok'
       AbortSignal.timeout = ms => { timeouts.push(ms); return realTimeout.call(AbortSignal, ms) }
-      globalThis.fetch = async () => Response.json({ text: 'ok', model: 'm', usage: { inputTokens: 1, outputTokens: 1 }, chargedYuan: '0' })
+      globalThis.fetch = async (url, init) => {
+        const pathname = new URL(String(url)).pathname
+        // 技能结束后会立刻刷新余额（GET /v1/client/me）：单独记录，不算提交或轮询。
+        if (pathname === '/v1/client/me') { refreshes.push(mode); return Response.json({ balance: { micro: 5000000, yuan: '5' } }) }
+        calls.push(`${init?.method ?? 'GET'} ${pathname}`)
+        if (init?.method === 'POST') return Response.json({ jobId: 'job_1' }, { status: 202 })
+        polls++
+        if (mode === 'failed') return Response.json({ status: 'failed', error: { code: 'upstream_500', message: '模型服务暂时不可用，请稍后重试', status: 502 } })
+        if (mode === 'down' || polls === 2) throw new TypeError('fetch failed')
+        if (polls === 1) return Response.json({ status: 'running' })
+        return Response.json({ status: 'done', result: { text: 'ok', model: 'm', usage: { inputTokens: 1, outputTokens: 1, cachedTokens: 0 }, chargedYuan: '0' } })
+      }
+      client.skillPollMs = 1
+      const task = { skillId: 'howhow-gpt-drama', stage: 'story', instruction: 'x', context: 'y' }
+      let result
+      let failure
+      let down
+      let firstRunCalls
       try {
-        await client.ledger()
-        await client.runSkill({ skillId: 'howhow-gpt-drama', stage: 'story', instruction: 'x', context: 'y' })
+        result = await client.runSkill(task)
+        firstRunCalls = [...calls]
+        mode = 'failed'
+        failure = await client.runSkill(task).catch(error => error)
+        mode = 'down'
+        polls = 0
+        down = await client.runSkill(task).catch(error => error)
       } finally {
         AbortSignal.timeout = realTimeout
         globalThis.fetch = realFetch
+        client.skillPollMs = savedPoll
       }
-      if (timeouts[0] !== 15000) fail(`ordinary cloud requests keep the 15 s timeout, got ${timeouts[0]}`)
-      if (!(timeouts[1] >= 290000)) fail(`skill runs must wait longer than the cloud 280 s limit, got ${timeouts[1]}`)
-      ok('cloud client: skill runs use the long timeout, ordinary requests keep 15 s')
+      if (result?.text !== 'ok') fail('a finished job must return its result')
+      // 余额刷新是 runSkill 结束后发出的后台请求：成功、失败、连不上各刷新一次，结果进入快照，不依赖 60 秒心跳。
+      await new Promise(resolve => setTimeout(resolve, 20))
+      if (refreshes.join(',') !== 'ok,failed,down') fail(`every skill run (finished, failed or dropped) must refresh the balance once, got ${refreshes.join(',')}`)
+      if (client.snapshot().balance?.yuan !== '5') fail('the refreshed balance must reach the snapshot right after a skill run')
+      const jobPath = 'GET /v1/client/skills/jobs/job_1'
+      if (firstRunCalls.join('|') !== ['POST /v1/client/skills/jobs', jobPath, jobPath, jobPath].join('|')) fail(`skill runs must submit a job and poll it (one poll retried after a dropped connection), got ${firstRunCalls.join(', ')}`)
+      if (calls.some(call => call.endsWith('/skills/run'))) fail('skill runs must not use the long synchronous endpoint')
+      if (!timeouts.length || timeouts.some(ms => ms !== 15000)) fail(`every cloud request keeps the 15 s timeout, got ${timeouts.join(',')}`)
+      if (!(failure instanceof cloudModule.CloudError) || failure.status !== 502 || failure.code !== 'upstream_500') fail(`a failed job must be restored as CloudError 502/upstream_500, got ${failure?.status}/${failure?.code}`)
+      if (!(down instanceof cloudModule.CloudError) || down.code !== 'unreachable' || polls !== 21) fail(`polling must give up after 20 dropped polls in a row, got ${down?.code} after ${polls} polls`)
+      ok('cloud client: skill runs submit a job and poll with short requests (retries a dropped poll, restores a failed job as an error, 15 s per request)')
     }
     await client.writeSession({ refreshToken: 'r-1' })
     await client.clearSession()
