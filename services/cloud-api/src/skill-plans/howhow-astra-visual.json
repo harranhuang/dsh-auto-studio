@@ -1,0 +1,8 @@
+{
+  "skillId": "howhow-astra-visual",
+  "entry": "SKILL.md",
+  "stages": {
+    "storyboard": ["references/storyboard-stage.md", "references/camera-performance.md", "references/production-profile.md"],
+    "prompts": ["references/h3-adapter.md", "references/output-contract.md"]
+  }
+}

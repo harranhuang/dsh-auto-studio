@@ -38,6 +38,8 @@ import {
 import { analyzeText, checkNovel } from './lib/novel-checks.js'
 import { exportNovelDelivery } from './lib/novel-export.js'
 import { createNovelProject } from './lib/novel-project.js'
+import { createDramaProject } from './lib/drama-project.js'
+import { dramaRoute } from './lib/drama-routes.js'
 import { CloudClient, CloudError, cloudBaseUrl, guardModelRequest } from './lib/cloud.js'
 import { setCloudClient } from './lib/cloud-state.js'
 import { CLOUD_CONTRACT, PRODUCT, SKILL_CATEGORIES, SKILL_FAMILIES, SKILL_TIERS, UPSTREAM_BASELINE } from './product.js'
@@ -152,7 +154,7 @@ export function apply(ctx) {
         if (rejection) { sendJson(res, rejection, { ok: false, error: 'unauthorized' }); return }
 
         // 路由键：项目 id 与子资源 id 归一成 ":"，例如 POST /projects/:/candidates/:/accept。
-        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history']
+        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history', 'shots']
         const route = `${method} /${parts.map((part, index) => (parts[0] === 'projects' && index === 1) || (index === 3 && ID_SEGMENTS.includes(parts[2])) ? ':' : part).join('/')}`
         const projectId = parts[0] === 'projects' ? parts[1] : undefined
 
@@ -160,6 +162,12 @@ export function apply(ctx) {
         if (!OPEN_ROUTES.has(route) && method !== 'GET' && cloud.snapshot().locked) {
           sendJson(res, 402, { ok: false, error: '橙果AI未授权或云端未连接，暂不能操作', cloud: cloud.snapshot() })
           return
+        }
+
+        // 漫剧项目的工作台路由由 lib/drama-routes.js 处理；绑定、技能档位等共用路由返回 undefined，继续走下面的 switch。
+        if (projectId && (await getProject(projectId)).type === 'drama') {
+          const handled = await dramaRoute({ route, parts, url, projectId, readBody: () => readJsonBody(req), approver: () => approverName(cloud) })
+          if (handled) { sendJson(res, handled.status, handled.body); return }
         }
 
         switch (route) {
@@ -214,10 +222,14 @@ export function apply(ctx) {
             return
           }
           case 'GET /projects':
-            sendJson(res, 200, { ok: true, projects: (await listProjects()).filter(project => project.type === 'novel') })
+            sendJson(res, 200, { ok: true, projects: await listProjects() })
             return
           case 'POST /projects': {
             const body = await readJsonBody(req)
+            if (body.type === 'drama') {
+              sendJson(res, 201, { ok: true, ...(await createDramaProject({ title: body.title, episodeTitle: body.episodeTitle, targetSeconds: Number(body.targetSeconds) || undefined, activate: true })) })
+              return
+            }
             sendJson(res, 201, { ok: true, ...(await createNovelProject({ title: body.title, length: body.length, style: body.style, perspective: body.perspective, activate: true })) })
             return
           }

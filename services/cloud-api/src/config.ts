@@ -18,6 +18,8 @@ export interface CloudConfig {
   readonly adminInitialPassword: string | undefined
   /** 管理员后台静态文件目录（构建产物）；不存在时不提供后台页面。 */
   readonly adminStaticDir: string | undefined
+  /** 云端技能正文目录（只在服务器上，不进 Git、镜像或客户端包）；为空时云端技能执行不可用。 */
+  readonly skillsDir: string | undefined
   /** 访问令牌与刷新令牌有效期（秒）。 */
   readonly accessTokenTtl: number
   readonly refreshTokenTtl: number
@@ -45,6 +47,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CloudConfig {
     adminUsername: env.CHENGGUO_ADMIN_USERNAME || 'admin',
     adminInitialPassword: env.CHENGGUO_ADMIN_INITIAL_PASSWORD || undefined,
     adminStaticDir: env.CHENGGUO_ADMIN_STATIC_DIR || undefined,
+    skillsDir: env.CHENGGUO_SKILLS_DIR || undefined,
     accessTokenTtl: integer('ACCESS_TOKEN_TTL', 15 * 60),
     refreshTokenTtl: integer('REFRESH_TOKEN_TTL', 30 * 24 * 3600),
     adminTokenTtl: integer('ADMIN_TOKEN_TTL', 12 * 3600),

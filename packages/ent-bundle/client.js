@@ -1,9 +1,9 @@
 /**
- * ent-bundle：橙果AI Client 半（P2：小说生产线工作台 + 账户与授权锁屏）。
+ * ent-bundle：橙果AI Client 半（P3：小说与 AI 漫剧工作台 + 账户与授权锁屏）。
  *
  * 三栏：左侧导航与小说项目；中央驾驶舱 / 设定与大纲 / 正文与审阅 / 官方技能；右侧运行状态与项目上下文。
  * 门禁批准、候选稿采纳/拒绝、正式正文编辑只在这里由用户操作；Agent 通过会话完成写作。
- * 小说模式不显示图片、视频和媒体任务界面。
+ * 小说模式不显示图片、视频和媒体任务界面；漫剧模式的右侧媒体画廊在 P3 只是空骨架，P4 起接入图像。
  *
  * P2：未登录、无有效卡或连不上云端时，整个应用被 shell.overlay 锁屏覆盖（不设离线宽限）。
  */
@@ -405,7 +405,7 @@ window.__ModuleLoader__.load({
 
     function Metric(props) {
       return h('div', { style: { minWidth: 0, padding: '13px 14px', borderRadius: 12, border: '1px solid ' + C.border, background: C.surface } },
-        h('div', { style: { fontSize: 22, fontFamily: SERIF, color: C.ink, lineHeight: 1 } }, props.value),
+        h('div', { style: { fontSize: 22, fontWeight: 650, color: C.ink, lineHeight: 1, fontVariantNumeric: 'lining-nums tabular-nums' } }, props.value),
         h('div', { style: { fontSize: 10.5, color: C.muted, marginTop: 7 } }, props.label))
     }
 
@@ -663,11 +663,271 @@ window.__ModuleLoader__.load({
                   h('div', { style: { fontSize: 13, fontWeight: 650, color: C.ink } }, tier.name, h('span', { style: { fontSize: 10.5, color: C.muted, fontWeight: 400 } }, ` v${tier.release}`)),
                   h('div', { style: { fontSize: 11.5, color: C.muted, lineHeight: 1.6, flex: 1 } }, tier.description),
                   tierId === 'full' ? h('div', { style: { fontSize: 10.5, color: C.warn } }, meta.note) : null,
-                  !available ? h(Pill, null, family.category === 'drama' ? '小说验收后开放' : '后续开放')
+                  !available ? h(Pill, null, '后续开放')
                     : active ? h(Pill, { tone: 'ok' }, '使用中')
                       : applicable && project ? h(Button, { onClick: () => choose(family, tier), disabled: action.busy }, '切换到此档位') : null)
               })))
         }))
+    }
+
+    /* ------------------------------------------------------------ 漫剧工作台（P3） */
+
+    const DRAMA_STAGES = ['D0', 'D1', 'D2', 'D3', 'D4']
+    const DRAMA_STAGE_LABELS = { D0: '故事方案', D1: '剧本', D2: '分镜', D3: '提示词', D4: '交付' }
+    const DRAMA_GATES = ['G0', 'G1', 'G2', 'G3']
+    /** 门禁在哪个阶段由用户审阅批准（与 lib/drama.js 的 ENTRY_GATES 对应：批准 G0 后才能进入 D1，依此类推）。 */
+    const DRAMA_GATE_AT_STAGE = { G0: 'D0', G1: 'D1', G2: 'D2', G3: 'D3' }
+    const DRAMA_GATE_TAB = { G0: 'artifacts', G1: 'artifacts', G2: 'storyboard', G3: 'storyboard' }
+    const DRAMA_GATE_ARTIFACT = { G0: 'story', G1: 'script' }
+    const DRAMA_ARTIFACT_LABELS = { story: '01 故事方案', script: '02 剧本' }
+
+    function dramaGateBlocker(gate, status) {
+      const state = status.state
+      const previous = DRAMA_GATES[DRAMA_GATES.indexOf(gate) - 1]
+      if (previous && !state.gates?.[previous]?.approved) return `先批准 ${previous}`
+      if (DRAMA_STAGES.indexOf(state.stage) < DRAMA_STAGES.indexOf(DRAMA_GATE_AT_STAGE[gate])) return `到 ${DRAMA_GATE_AT_STAGE[gate]} 后审阅`
+      const artifact = DRAMA_GATE_ARTIFACT[gate]
+      if (artifact) {
+        const info = status.artifacts?.[artifact]
+        return !info?.exists || info.unfilledLines > 0 ? `${DRAMA_ARTIFACT_LABELS[artifact]} 还有未填项` : null
+      }
+      const board = status.storyboard
+      if (!board.shots) return '还没有分镜'
+      if (board.errors > 0) return `分镜检查有 ${board.errors} 个错误`
+      if (gate === 'G3' && (board.prompts.image < board.shots || board.prompts.video < board.shots)) return '还有镜头缺图像或视频提示词'
+      return null
+    }
+
+    function DramaGateRow(props) {
+      const { gate, status, action, onReview } = props
+      const info = status.state.gates?.[gate] ?? {}
+      const blocker = info.approved ? null : dramaGateBlocker(gate, status)
+      const approve = () => action.run(() => api(`/projects/${status.project.id}/gates/${gate}/approve`, { method: 'POST', body: {} }), `${gate} 已批准`)
+      const revoke = () => action.run(() => api(`/projects/${status.project.id}/gates/${gate}/revoke`, { method: 'POST', body: {} }), `${gate} 及之后的门禁已撤回`)
+      return h('div', { style: { display: 'grid', gridTemplateColumns: '46px minmax(0,1fr) auto', gap: 10, alignItems: 'center', padding: '9px 0', borderBottom: '1px solid ' + C.border } },
+        h('span', { style: { fontWeight: 750, fontSize: 12, color: info.approved ? C.success : C.ink } }, gate),
+        h('div', { style: { minWidth: 0 } },
+          h('div', { style: { fontSize: 12.5, fontWeight: 620 } }, status.labels.gates?.[gate] ?? gate),
+          h('div', { style: { fontSize: 11, color: C.muted, marginTop: 2 } }, info.approved ? `已由${info.approved_by}于 ${info.approved_at} 批准` : (blocker ?? '可以批准'))),
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+          h(Button, { onClick: () => onReview(DRAMA_GATE_TAB[gate], DRAMA_GATE_ARTIFACT[gate]) }, '审阅'),
+          info.approved
+            ? h(Button, { onClick: revoke, disabled: action.busy }, '撤回')
+            : h(Button, { primary: true, onClick: approve, disabled: action.busy || Boolean(blocker) }, '批准')))
+    }
+
+    function dramaNextStep(status) {
+      const { next } = status
+      const gate = next.gate
+      if (gate && !next.gateApproved) {
+        const blocker = dramaGateBlocker(gate, status)
+        const label = status.labels.gates?.[gate] ?? gate
+        if (!blocker) return { text: `${gate}（${label}）可以批准；批准后 Agent 才能进入 ${next.stage} ${DRAMA_STAGE_LABELS[next.stage]}。`, tab: 'dashboard', cta: null }
+        return { text: `${gate}（${label}）：${blocker}。在右侧会话里让 Agent 处理，完成后回来批准。`, tab: DRAMA_GATE_TAB[gate], cta: '去查看' }
+      }
+      if (next.stage) return { text: `${gate} 已批准；在会话里让 Agent 进入 ${next.stage} ${DRAMA_STAGE_LABELS[next.stage]}。`, tab: 'dashboard', cta: null }
+      return { text: '提示词已确认，可以在分镜表导出 CSV 留存。', tab: 'storyboard', cta: '去分镜表' }
+    }
+
+    function DramaDashboard(props) {
+      const { status, action, go } = props
+      const board = status.storyboard
+      const step = dramaNextStep(status)
+      const current = DRAMA_STAGES.indexOf(status.state.stage)
+      const finished = Math.min(board.prompts.image, board.prompts.video)
+      return h('div', null,
+        h(PageHead, { kicker: 'DRAMA PROJECT', title: status.project.title, sub: `${board.episode.id} · 目标 ${board.episode.target_seconds} 秒 · ${board.characters} 位人物 / ${board.scenes} 场 / ${board.shots} 镜` }),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 10 } },
+          h(Metric, { value: status.state.stage, label: `当前阶段 · ${status.labels.stage}` }),
+          h(Metric, { value: board.shots, label: '镜头数' }),
+          h(Metric, { value: `${board.totalSeconds}s`, label: `总时长 / 目标 ${board.episode.target_seconds}s，上限 120s` }),
+          h(Metric, { value: `${finished}/${board.shots}`, label: '图像与视频提示词齐全的镜头' })),
+        h(Card, { style: { marginTop: 16 } },
+          h(Title, { title: '生产进度' }),
+          h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${DRAMA_STAGES.length}, minmax(0,1fr))`, gap: 6 } },
+            DRAMA_STAGES.map((stage, index) => h('div', { key: stage, style: { borderTop: '3px solid ' + (index < current ? C.accent : index === current ? C.accentStrong : C.border), paddingTop: 7 } },
+              h('div', { style: { fontSize: 10.5, fontWeight: 700, color: index <= current ? C.accentStrong : C.muted } }, stage),
+              h('div', { style: { fontSize: 11.5, color: index <= current ? C.text : C.muted, marginTop: 2 } }, DRAMA_STAGE_LABELS[stage])))),
+          h('div', { style: { marginTop: 16, padding: '11px 13px', borderRadius: 10, background: C.accentSoft, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+            h('div', { style: { fontSize: 12.5, color: C.ink, lineHeight: 1.6 } }, h('b', null, '下一步：'), step.text),
+            step.cta ? h(Button, { primary: true, onClick: () => go(step.tab) }, step.cta) : null)),
+        h(Card, { style: { marginTop: 14 } },
+          h(Title, { title: '门禁（只能由你批准）', actions: h(Muted, null, 'Agent 修改已批准的内容后，对应门禁会自动失效') }),
+          h(Notice, action.notice ?? {}),
+          DRAMA_GATES.map(gate => h(DramaGateRow, { key: gate, gate, status, action, onReview: (tab, artifact) => go(tab, artifact) }))),
+        h(Card, { style: { marginTop: 14 } },
+          h(Title, { title: '怎么和 Agent 协作' }),
+          h(Muted, null, '在本页右侧的会话里用一句话说目标，例如：「根据素材写故事方案」「把剧本拆成分镜」「给第 5 镜写提示词」「第 3 镜的运镜改成缓推」。官方技能的完整规则只在橙果云端，不会下发到你的电脑；生成结果直接写进项目，Agent 只收到摘要，调用按用量从余额扣费。')))
+    }
+
+    const SHOT_TEXT_FIELDS = [['framing', '景别'], ['camera', '运镜'], ['action', '动作'], ['dialogue', '对白'], ['notes', '备注']]
+    const SHOT_PROMPT_FIELDS = [['image_prompt', '图像提示词'], ['negative_prompt', '负向提示词'], ['video_prompt', '视频提示词']]
+    const FIELD_STYLE = { width: '100%', boxSizing: 'border-box', fontSize: 12.5, lineHeight: 1.6, padding: '6px 9px', borderRadius: 7, border: '1px solid ' + C.border, background: C.code, color: C.text, fontFamily: 'inherit', resize: 'vertical' }
+
+    function PromptDots(props) {
+      const dot = (on, label) => h('span', { title: label + (on ? '提示词：已写' : '提示词：缺失'), style: { width: 8, height: 8, borderRadius: 99, display: 'inline-block', background: on ? C.success : C.border } })
+      return h('span', { style: { display: 'inline-flex', gap: 4, alignItems: 'center' } }, dot(props.row.has_image_prompt, '图像'), dot(props.row.has_negative_prompt, '负向'), dot(props.row.has_video_prompt, '视频'))
+    }
+
+    /** 右侧媒体画廊骨架（P3）：只有空状态，不调用任何图像或视频服务；P4 起这里展示与镜头关联的资产。 */
+    function MediaGallery(props) {
+      return h('div', { style: { border: '1px dashed ' + C.border, borderRadius: 12, padding: 12 } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '媒体画廊'), h(Pill, null, 'P4 开放')),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 } }, [0, 1, 2].map(index => h('div', { key: index, style: { aspectRatio: '9 / 16', borderRadius: 7, background: C.code } }))),
+        h(Muted, { style: { marginTop: 8, fontSize: 11 } }, props.shotId ? `${props.shotId} 暂无关联的图片或视频。` : '选中镜头后，这里会显示与它关联的图片和视频。'))
+    }
+
+    function ShotDetail(props) {
+      const { projectId, shotId, reload } = props
+      const [shot, reloadShot] = useLoader(() => api(`/projects/${projectId}/shots/${shotId}`), [projectId, shotId])
+      const [draft, setDraft] = React.useState({})
+      const action = useAction(async () => { setDraft({}); await reloadShot(); await reload?.() })
+      const data = shot.data
+      if (!data) return h(Muted, null, shot.status === 'error' ? '读取失败：' + shot.error : '读取镜头…')
+      const value = key => (key in draft ? draft[key] : data.shot[key])
+      const edit = key => text => setDraft(current => ({ ...current, [key]: text }))
+      const save = () => action.run(() => api(`/projects/${projectId}/shots/${shotId}`, { method: 'PUT', body: { fields: draft } }), result => (result.unchanged ? '没有改动' : `${shotId} 已保存${result.revokedGates?.length ? `，门禁 ${result.revokedGates.join('、')} 已失效` : ''}`))
+      const area = ([key, label], rows) => h('label', { key, style: { display: 'block', marginTop: 9 } }, h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 3 } }, label), h('textarea', { value: value(key), rows, onChange: event => edit(key)(event.target.value), style: FIELD_STYLE }))
+      return h(Card, null,
+        h(Title, { title: `${data.shot.id}${data.scene ? ' · ' + data.scene.title : ''}`, actions: h(Button, { primary: true, onClick: save, disabled: action.busy || Object.keys(draft).length === 0 }, '保存') }),
+        h(Notice, action.notice ?? {}),
+        data.issues.length ? h('div', { style: { margin: '0 0 8px', display: 'flex', flexDirection: 'column', gap: 4 } }, data.issues.map((text, index) => h('div', { key: index, style: { fontSize: 11.5, color: text.startsWith('error') ? C.danger : C.warn } }, text))) : null,
+        h('label', { style: { display: 'block' } }, h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 3 } }, '时长（秒，1–15）'), h('input', { type: 'number', min: 1, max: 15, value: value('duration_seconds'), onChange: event => edit('duration_seconds')(Number(event.target.value)), style: { ...FIELD_STYLE, width: 100 } })),
+        SHOT_TEXT_FIELDS.map(item => area(item, item[0] === 'action' || item[0] === 'dialogue' ? 3 : 2)),
+        h('div', { style: { fontSize: 12, fontWeight: 700, color: C.ink, margin: '16px 0 0' } }, '提示词'),
+        SHOT_PROMPT_FIELDS.map(item => area(item, 4)),
+        h('div', { style: { marginTop: 12 } },
+          h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 5 } }, '人物与参考资产位'),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+            data.shot.characters.map(id => h(Pill, { key: 'c' + id, tone: 'accent' }, id)),
+            data.shot.reference_slots.length ? data.shot.reference_slots.map((slot, index) => h(Pill, { key: 's' + index, tone: slot.asset_id ? 'ok' : 'muted' }, `${slot.kind}:${slot.ref}${slot.asset_id ? ' ✓' : ''}`)) : h(Muted, null, '参考位尚未设置（P4 起可关联生成的资产）'))))
+    }
+
+    function DramaStoryboard(props) {
+      const { status, focusShot, reload } = props
+      const rows = status.scenes.flatMap(scene => scene.shots)
+      const [selected, setSelected] = React.useState(focusShot ?? null)
+      const shotId = rows.some(row => row.id === selected) ? selected : (rows[0]?.id ?? null)
+      const board = status.storyboard
+      if (rows.length === 0) {
+        return h('div', null,
+          h(PageHead, { kicker: 'STORYBOARD', title: '分镜表', sub: '剧本通过审阅后，在右侧会话里让 Agent 生成分镜。' }),
+          h(Card, null, h(Muted, null, '还没有分镜。批准 G1 并进入 D2 后，让 Agent 把剧本拆成分镜；镜头会按场次列在这里，可以逐镜查看和修改。')))
+      }
+      return h('div', null,
+        h(PageHead, { kicker: 'STORYBOARD', title: '分镜表', sub: `${board.shots} 镜 · ${board.totalSeconds} 秒 · 检查：${board.errors} 个错误 / ${board.warnings} 个提醒。圆点依次表示图像、负向、视频提示词是否已写。` }),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(230px, 280px) minmax(0, 1fr)', gap: 14, alignItems: 'start' } },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            status.scenes.map(scene => h('div', { key: scene.id, style: { border: '1px solid ' + C.border, borderRadius: 12, background: C.surface, overflow: 'hidden' } },
+              h('div', { style: { padding: '8px 11px', background: C.warm, fontSize: 12, fontWeight: 700, color: C.ink } }, `${scene.id.slice(-3)} ${scene.title}`, scene.location ? h('span', { style: { fontWeight: 400, color: C.muted } }, ` · ${scene.location}`) : null),
+              scene.shots.length === 0 ? h(Muted, { style: { padding: '8px 11px' } }, '这一场还没有镜头') : scene.shots.map(row => h('button', { key: row.id, onClick: () => setSelected(row.id), style: { width: '100%', display: 'grid', gridTemplateColumns: '30px minmax(0,1fr) auto', gap: 8, alignItems: 'center', textAlign: 'left', border: 'none', borderTop: '1px solid ' + C.border, padding: '7px 11px', cursor: 'pointer', background: row.id === shotId ? C.accentSoft : 'transparent', color: C.text, fontSize: 12 } },
+                h('span', { style: { fontWeight: 700, color: C.accentStrong } }, String(row.order).padStart(2, '0')),
+                h('span', { style: { color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${row.duration_seconds}s · ${row.characters.join('、') || '无人物'}`),
+                h(PromptDots, { row }))))),
+            status.unassignedShots.length ? h(Notice, { error: true, message: `${status.unassignedShots.length} 个镜头引用了不存在的场次，请让 Agent 修复。` }) : null),
+          h('div', null,
+            h(ShotDetail, { key: shotId, projectId: status.project.id, shotId, reload }),
+            h('div', { style: { marginTop: 12 } }, h(MediaGallery, { shotId })))))
+    }
+
+    const CSV_FIELD_LABELS = { framing: '景别', camera: '运镜', action: '动作', dialogue: '对白', notes: '备注', duration_seconds: '时长', characters: '人物', image_prompt: '图像提示词', negative_prompt: '负向提示词', video_prompt: '视频提示词', reference_slots: '参考位' }
+
+    /** CSV 往返：预览 → 校验 → 应用。storyboard.json 仍是唯一事实源，CSV 只是表格视图；只更新已有镜头。 */
+    function DramaCsv(props) {
+      const { status, reload } = props
+      const projectId = status.project.id
+      const [text, setText] = React.useState('')
+      const [preview, setPreview] = React.useState(null)
+      const action = useAction(reload)
+      const edit = value => { setText(value); setPreview(null) }
+      const load = () => action.run(async () => { const json = await api(`/projects/${projectId}/csv`); edit(json.csv) }, '已载入当前分镜表')
+      const exportFile = () => action.run(() => api(`/projects/${projectId}/csv/export`, { method: 'POST', body: {} }), result => `已导出到项目 ${result.file}（${result.shots} 镜）`)
+      const download = () => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' })); link.download = 'storyboard.csv'; link.click(); URL.revokeObjectURL(link.href) }
+      const check = () => action.run(async () => { const json = await api(`/projects/${projectId}/csv/preview`, { method: 'POST', body: { csv: text } }); setPreview({ ...json.preview, csv: text }) }, '预览完成：还没有写入项目')
+      const apply = () => action.run(async () => { const json = await api(`/projects/${projectId}/csv/apply`, { method: 'POST', body: { csv: preview.csv, hash: preview.hash } }); setPreview(null); return json }, result => (result.unchanged ? '没有改动' : `已应用 ${result.applied} 处改动（${result.changedShots} 镜）${result.revokedGates?.length ? `，门禁 ${result.revokedGates.join('、')} 已失效` : ''}`))
+      const errors = preview ? [...preview.errors, ...(preview.check?.issues ?? []).filter(item => item.severity === 'error').map(item => `${item.shot ? item.shot + '：' : ''}${item.message}`)] : []
+      return h('div', null,
+        h(PageHead, { kicker: 'CSV', title: '表格导入导出', sub: 'storyboard.json 是唯一事实源，CSV 只是表格视图。导入分三步：预览 → 校验 → 应用；只更新已有镜头，不能改镜号和场次，也不能新增或删除镜头。' }),
+        h(Card, null,
+          h(Title, { title: 'CSV 内容', actions: h('div', { style: { display: 'flex', gap: 6 } }, h(Button, { onClick: load, disabled: action.busy }, '载入当前分镜表'), h(Button, { onClick: exportFile, disabled: action.busy }, '导出到项目'), h(Button, { onClick: download, disabled: !text }, '下载 CSV')) }),
+          h(Notice, action.notice ?? {}),
+          h(TextArea, { value: text, onChange: edit, minHeight: 220 }),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 10 } },
+            h(Button, { primary: true, onClick: check, disabled: action.busy || !text.trim() }, '预览并校验'),
+            h(Button, { onClick: apply, disabled: action.busy || !preview?.ok }, '应用到分镜'))),
+        preview ? h(Card, { style: { marginTop: 14 } },
+          h(Title, { title: preview.ok ? '校验通过，可以应用' : '校验未通过，不能应用', actions: h('div', { style: { display: 'flex', gap: 6 } }, h(Pill, { tone: preview.ok ? 'ok' : 'danger' }, `${preview.rows} 行`), h(Pill, { tone: 'accent' }, `${preview.changedShots} 镜有改动`), h(Pill, null, `${preview.untouched} 镜未涉及`), h(Pill, { tone: 'warn' }, `${preview.check?.warnings ?? 0} 个提醒`)) }),
+          errors.map((message, index) => h('div', { key: 'e' + index, style: { fontSize: 12, color: C.danger, lineHeight: 1.7 } }, message)),
+          preview.changes.length === 0 && errors.length === 0 ? h(Muted, null, '这份 CSV 与当前分镜表一致，没有改动。') : null,
+          preview.changes.slice(0, 40).map((change, index) => h('div', { key: 'c' + index, style: { fontSize: 12, lineHeight: 1.7, padding: '4px 0', borderTop: '1px solid ' + C.border, wordBreak: 'break-all' } },
+            h('b', null, `${change.shot} · ${CSV_FIELD_LABELS[change.field] ?? change.field}`), h('span', { style: { color: C.danger } }, `  ${change.before || '（空）'}`), h('span', { style: { color: C.muted } }, '  →  '), h('span', { style: { color: C.success } }, change.after || '（空）'))),
+          preview.changes.length > 40 ? h(Muted, null, `另有 ${preview.changes.length - 40} 处改动未列出，应用时会全部写入。`) : null) : null)
+    }
+
+    const DRAMA_DOC_TABS = [['source', '素材'], ['story', '01 故事方案'], ['script', '02 剧本']]
+
+    /** 素材与阶段产物：用户在这里导入素材、审阅和手改故事方案与剧本；改动已批准的产物会让对应门禁失效。 */
+    function DramaArtifacts(props) {
+      const { status, initial, reload } = props
+      const projectId = status.project.id
+      const [tab, setTab] = React.useState(initial && DRAMA_ARTIFACT_LABELS[initial] ? initial : 'story')
+      const [draft, setDraft] = React.useState(null)
+      const version = tab === 'source' ? status.source?.chars : status.artifacts?.[tab]?.chars
+      const [doc, reloadDoc] = useLoader(() => api(tab === 'source' ? `/projects/${projectId}/source` : `/projects/${projectId}/artifacts?artifact=${tab}`), [projectId, tab, version])
+      const action = useAction(async () => { setDraft(null); await reloadDoc(); await reload?.() })
+      React.useEffect(() => { setDraft(null) }, [tab, projectId])
+      const loaded = Boolean(doc.data) && (tab === 'source' ? 'exists' in doc.data : doc.data.artifact === tab)
+      const content = loaded ? doc.data.content ?? '' : ''
+      const editing = draft !== null
+      const label = (DRAMA_DOC_TABS.find(item => item[0] === tab) ?? [])[1]
+      const info = tab === 'source' ? null : status.artifacts?.[tab]
+      const save = () => action.run(
+        () => api(tab === 'source' ? `/projects/${projectId}/source` : `/projects/${projectId}/artifacts`, { method: 'PUT', body: tab === 'source' ? { content: draft } : { artifact: tab, content: draft } }),
+        result => (result.unchanged ? '没有改动' : tab === 'source' ? `素材已保存（${result.chars} 字）` : `${label} 已保存${result.revokedGates?.length ? `，门禁 ${result.revokedGates.join('、')} 已失效` : ''}`))
+      const meta = tab === 'source'
+        ? `${status.source?.chars ?? 0} 字 · 云端技能生成故事方案时会读取这份素材（上限 15 万字符）`
+        : info ? `${info.chars} 字 · ${info.unfilledLines > 0 ? `${info.unfilledLines} 行待填写` : '没有未填项'}` : ''
+      return h('div', null,
+        h(PageHead, { kicker: 'SOURCE AND DRAFTS', title: '素材与剧本', sub: '素材只能由你导入，Agent 读取但不能改写。故事方案和剧本由 Agent 通过官方技能生成，你可以在这里审阅和手改；改动已批准的内容后，对应门禁会自动失效。' }),
+        h('div', { style: { display: 'flex', gap: 8, marginBottom: 12 } }, DRAMA_DOC_TABS.map(([id, text]) => h('button', { key: id, onClick: () => setTab(id), style: { fontSize: 12, padding: '5px 12px', borderRadius: 999, cursor: 'pointer', border: '1px solid ' + (tab === id ? C.accent : C.border), background: tab === id ? C.accentSoft : 'transparent', color: C.text } }, text))),
+        h(Card, null,
+          h(Title, { title: label, actions: editing
+            ? h('div', { style: { display: 'flex', gap: 6 } }, h(Button, { onClick: () => setDraft(null), disabled: action.busy }, '取消'), h(Button, { primary: true, onClick: save, disabled: action.busy || !draft.trim() }, '保存'))
+            : h(Button, { onClick: () => setDraft(content), disabled: !loaded }, tab === 'source' && !content ? '导入素材' : '编辑') }),
+          h(Notice, action.notice ?? {}),
+          meta && !editing ? h(Muted, { style: { marginBottom: 8 } }, meta) : null,
+          editing ? h(TextArea, { value: draft, onChange: setDraft, minHeight: 420 })
+            : !loaded ? h(Muted, null, doc.status === 'error' ? '读取失败：' + doc.error : '读取中…')
+              : content ? h(Prose, { text: content, maxHeight: 620 })
+                : h(Muted, null, '还没有素材。点右上角「导入素材」，粘贴你要改编的故事或小说；没有素材时，Agent 会按你在会话里的描述原创。'))
+        )
+    }
+
+    const DRAMA_LENGTHS = [{ id: '60', label: '目标 60 秒' }, { id: '90', label: '目标 90 秒（默认）' }, { id: '120', label: '目标 120 秒（上限）' }]
+    /** 漫剧项目的左栏导航：与小说项目不同，没有候选稿与正文审阅，多了分镜表和表格导入导出。 */
+    const DRAMA_NAV = [
+      { id: 'dashboard', label: '项目驾驶舱' },
+      { id: 'artifacts', label: '素材与剧本' },
+      { id: 'storyboard', label: '分镜与提示词' },
+      { id: 'csv', label: '表格导入导出' },
+      { id: 'skills', label: '官方技能', always: true },
+    ]
+
+    function NewDrama(props) {
+      const [title, setTitle] = React.useState('')
+      const [seconds, setSeconds] = React.useState('90')
+      const action = useAction(props.reload)
+      const create = async () => {
+        const json = await action.run(() => api('/projects', { method: 'POST', body: { type: 'drama', title: title.trim(), targetSeconds: Number(seconds) } }))
+        if (json?.project) { setTitle(''); await props.onCreated(json.project.id) }
+      }
+      const disabled = action.busy || !title.trim()
+      return h('div', { style: { marginTop: 10, padding: 10, borderRadius: 11, border: '1px solid ' + C.border, background: 'rgba(255,255,255,.54)', display: 'flex', flexDirection: 'column', gap: 7 } },
+        h('div', { style: { fontSize: 11, fontWeight: 650 } }, '新建 AI 漫剧'),
+        h('input', { value: title, onChange: event => setTitle(event.target.value), onKeyDown: event => { if (event.key === 'Enter' && title.trim()) void create() }, placeholder: '漫剧名', style: { width: '100%', boxSizing: 'border-box', border: '1px solid ' + C.border, background: C.surface, color: C.text, borderRadius: 7, padding: '7px 9px', fontSize: 12 } }),
+        h(Select, { value: seconds, onChange: setSeconds, options: DRAMA_LENGTHS }),
+        h('button', { onClick: create, disabled, style: { border: 'none', borderRadius: 7, padding: '7px 9px', background: C.accent, color: '#fff', fontSize: 11.5, fontWeight: 650, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.5 : 1 } }, action.busy ? '创建中…' : '创建漫剧项目'),
+        action.notice?.error ? h('div', { style: { color: C.danger, fontSize: 10.5 } }, action.notice.message) : null)
     }
 
     /* ------------------------------------------------------------ 左栏 / 右栏 / 页面 */
@@ -699,7 +959,8 @@ window.__ModuleLoader__.load({
     function ProjectRail(props) {
       const { projects, selectedId, tab, onTab, onSelect, status } = props
       const pending = status?.progress?.pendingCandidates ?? 0
-      const nav = [
+      const selectedType = (projects.data?.projects ?? []).find(project => project.id === selectedId)?.type ?? 'novel'
+      const nav = selectedType === 'drama' ? DRAMA_NAV : [
         { id: 'dashboard', label: '项目驾驶舱' },
         { id: 'artifacts', label: '设定与大纲' },
         { id: 'scenes', label: '正文与审阅', badge: pending > 0 ? String(pending) : null },
@@ -712,14 +973,15 @@ window.__ModuleLoader__.load({
           nav.map(item => h(NavButton, { key: item.id, label: item.label, badge: item.badge, active: tab === item.id, disabled: !item.always && !selectedId, onClick: () => onTab(item.id) }))),
         h('div', { style: { height: 1, background: C.border, margin: '16px 8px' } }),
         h('div', { style: { display: 'flex', justifyContent: 'space-between', margin: '0 8px 9px', fontSize: 10, color: C.muted } },
-          h('span', { style: { letterSpacing: '.14em', fontWeight: 700 } }, '小说项目'), h('span', null, projects.data?.projects?.length ?? 0)),
+          h('span', { style: { letterSpacing: '.14em', fontWeight: 700 } }, '我的项目'), h('span', null, projects.data?.projects?.length ?? 0)),
         projects.status === 'error' ? h('div', { style: { fontSize: 11, color: C.danger, padding: 8 } }, projects.error) : null,
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
           (projects.data?.projects ?? []).map(project => h('button', { key: project.id, onClick: () => onSelect(project.id), style: { border: '1px solid ' + (selectedId === project.id ? 'rgba(232,111,36,.35)' : 'transparent'), background: selectedId === project.id ? 'rgba(255,255,255,.72)' : 'transparent', color: C.text, borderRadius: 9, padding: '9px 10px', textAlign: 'left', cursor: 'pointer' } },
             h('div', { style: { fontSize: 12.5, fontWeight: 620, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, project.title),
-            h('div', { style: { fontSize: 10.5, color: C.muted, marginTop: 3 } }, time(project.updatedAt)))),
-          projects.status === 'ready' && (projects.data?.projects ?? []).length === 0 ? h('div', { style: { padding: '8px 9px', fontSize: 11, lineHeight: 1.6, color: C.muted } }, '还没有项目。先在下方创建第一部小说。') : null),
-        h(NewNovel, { reload: props.reloadProjects, onCreated: props.onCreated }))
+            h('div', { style: { fontSize: 10.5, color: C.muted, marginTop: 3 } }, `${project.type === 'drama' ? '漫剧' : '小说'} · ${time(project.updatedAt)}`))),
+          projects.status === 'ready' && (projects.data?.projects ?? []).length === 0 ? h('div', { style: { padding: '8px 9px', fontSize: 11, lineHeight: 1.6, color: C.muted } }, '还没有项目。先在下方创建第一部小说或第一部 AI 漫剧。') : null),
+        h(NewNovel, { reload: props.reloadProjects, onCreated: props.onCreated }),
+        h(NewDrama, { reload: props.reloadProjects, onCreated: props.onCreated }))
     }
 
     function ContextRail(props) {
@@ -745,7 +1007,7 @@ window.__ModuleLoader__.load({
         project ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
           row('项目', project.title),
           status ? row('阶段', `${status.state.stage} ${status.labels.stage}`) : null,
-          status ? row('规格', `${status.labels.type} · ${status.labels.style}`) : null,
+          status ? (status.storyboard ? row('规格', `${status.storyboard.episode.id} · 目标 ${status.storyboard.episode.target_seconds} 秒 · ${status.storyboard.shots} 镜`) : row('规格', `${status.labels.type} · ${status.labels.style}`)) : null,
           row('技能', skillNames.join('、')),
           row('网关', project.gatewayMode === 'customer' ? '企业自有网关' : '橙果AI托管'),
           row('Workspace', binding?.workspacePath || binding?.workspaceId),
@@ -754,7 +1016,10 @@ window.__ModuleLoader__.load({
           hostBinding?.status === 'error' ? row('宿主绑定', '失败：' + hostBinding.error) : null) : h(Muted, null, '尚未选择项目。'),
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
-          h('div', null, '• 只开放小说生产线'), h('div', null, '• 门禁与采纳只由你操作，批准人记为当前账户'), h('div', null, '• Agent 产出的正文先进入候选区'), h('div', null, '• 不显示生图、视频与媒体任务')),
+          (status?.storyboard
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 本阶段不调用图像和视频服务，右侧画廊为空骨架']
+            : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
+          ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },
           h('div', { style: { color: C.text, fontWeight: 650 } }, bootstrap?.product?.name ?? '橙果AI'),
           h('div', null, bootstrap?.product?.attribution ?? '基于 DeepSeek Harness 构建'),
@@ -764,8 +1029,8 @@ window.__ModuleLoader__.load({
     function Welcome() {
       return h('div', { style: { maxWidth: 680, margin: '9vh auto 0' } },
         h('div', { style: { fontSize: 11, color: C.accentStrong, letterSpacing: '.18em', fontWeight: 750, marginBottom: 14 } }, 'FIRST STORY'),
-        h('h1', { style: { margin: 0, fontFamily: SERIF, fontSize: 34, lineHeight: 1.25, fontWeight: 580, color: C.ink } }, '从一部真正完成的小说开始'),
-        h('p', { style: { fontSize: 14, lineHeight: 1.85, color: C.muted, margin: '16px 0 0' } }, '在左侧创建小说项目，选择体量与文风。之后在会话里用一句话告诉 Agent 你想写什么：它会按官方技能完成立项、概念、人物、大纲和逐场正文；每个关键节点都等你在这里确认。'),
+        h('h1', { style: { margin: 0, fontFamily: SERIF, fontSize: 34, lineHeight: 1.25, fontWeight: 580, color: C.ink } }, '从一部真正完成的作品开始'),
+        h('p', { style: { fontSize: 14, lineHeight: 1.85, color: C.muted, margin: '16px 0 0' } }, '在左侧创建小说或 AI 漫剧项目。之后在会话里用一句话告诉 Agent 你想做什么：小说按官方技能完成立项、概念、人物、大纲和逐场正文；漫剧完成故事方案、剧本、分镜和每镜提示词。每个关键节点都等你在这里确认。'),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginTop: 28 } },
           ['立项与概念', '人物与大纲', '逐场正文与交付'].map((text, index) => h('div', { key: text, style: { borderTop: '2px solid ' + (index === 0 ? C.accent : C.border), paddingTop: 10, fontSize: 11.5, color: C.muted } }, h('span', { style: { color: C.accentStrong, marginRight: 7, fontWeight: 700 } }, `0${index + 1}`), text))))
     }
@@ -802,7 +1067,14 @@ window.__ModuleLoader__.load({
       else if (!project) main = h(Welcome)
       else if (status.status === 'error' && !status.data) main = h(Notice, { error: true, message: '项目读取失败：' + status.error })
       else if (!status.data) main = h(Muted, null, '读取项目…')
-      else if (!statusData) main = h(Notice, { error: true, message: '该项目缺少小说生产结构（可能来自旧版本）。请新建一个小说项目。' })
+      else if (!statusData) main = h(Notice, { error: true, message: '该项目缺少生产结构（可能来自旧版本）。请新建一个项目。' })
+      else if ((project.type === 'drama') !== Boolean(statusData.storyboard)) main = h(Muted, null, '读取项目…')
+      else if (project.type === 'drama') {
+        main = tab === 'artifacts' ? h(DramaArtifacts, { status: statusData, initial: artifactFocus, reload: reloadAll })
+          : tab === 'storyboard' ? h(DramaStoryboard, { status: statusData, focusShot: artifactFocus, reload: reloadAll })
+            : tab === 'csv' ? h(DramaCsv, { status: statusData, reload: reloadAll })
+              : h(DramaDashboard, { status: statusData, action: dashboardAction, go })
+      }
       else if (tab === 'artifacts') main = h(Artifacts, { status: statusData, initial: artifactFocus, reload: reloadAll })
       else if (tab === 'scenes') main = h(Scenes, { status: statusData, reload: reloadAll })
       else if (tab === 'deliver') main = h(Deliver, { status: statusData, reload: reloadAll })
@@ -814,7 +1086,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
             h('div', { style: { width: 29, height: 29, borderRadius: 10, background: 'linear-gradient(145deg,#ff9b40,#df5b19)', display: 'grid', placeItems: 'center', color: '#fff8ef', fontFamily: SERIF, fontWeight: 800 } }, '橙'),
             h('div', null, h('div', { style: { fontSize: 14, color: C.ink, fontWeight: 750 } }, '橙果AI'), h('div', { style: { fontSize: 9, color: C.muted, letterSpacing: '.06em' } }, 'AGENTIC STORY STUDIO'))),
-          h('div', { style: { minWidth: 0, fontSize: 11.5, color: project ? C.text : C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, project ? `${project.title}${statusData ? ` · ${statusData.state.stage} ${statusData.labels.stage}` : ''}` : '选择或创建一个小说项目'),
+          h('div', { style: { minWidth: 0, fontSize: 11.5, color: project ? C.text : C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, project ? `${project.title}${statusData ? ` · ${statusData.state.stage} ${statusData.labels.stage}` : ''}` : '选择或创建一个项目'),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, color: gateway?.configured ? C.success : C.muted, fontSize: 10.5 } },
             h('span', { style: { width: 7, height: 7, borderRadius: 99, background: gateway?.configured ? C.success : '#d28b36' } }), gateway?.label ?? '检查中')),
         h('div', { style: { minHeight: 0, flex: 1, display: 'grid', gridTemplateColumns: 'minmax(220px, 250px) minmax(520px, 1fr) minmax(240px, 284px)' } },

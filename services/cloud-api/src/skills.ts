@@ -46,18 +46,18 @@ export const SKILL_FAMILIES: SkillFamily[] = [
     id: 'drama-script', category: 'drama', name: '漫剧剧本', defaultTier: 'standard',
     description: '下沉世情漫剧剧本：故事引擎、人物关系网、分集地图与剧本正文。',
     tiers: [
-      { tier: 'lite', skillId: 'howhow-astra-drama', name: 'Astra 剧本', release: '1.0', stage: 'planned', delivery: 'cloud', description: '轻量剧本流程，适合快速出分集与试写。' },
-      { tier: 'standard', skillId: 'howhow-gpt-drama', name: 'GPT 剧本', release: '1.0', stage: 'planned', delivery: 'cloud', description: '通用剧本流程，覆盖立项、引擎、分集与正文。' },
-      { tier: 'full', skillId: 'howhow-claude-drama', name: 'Claude 剧本', release: '1.1', stage: 'planned', delivery: 'cloud', description: '完整编剧规则与多轮过稿，质量最高、消耗最大。' },
+      { tier: 'lite', skillId: 'howhow-astra-drama', name: 'Astra 剧本', release: '1.0', stage: 'available', delivery: 'cloud', description: '轻量剧本流程，适合快速出分集与试写。' },
+      { tier: 'standard', skillId: 'howhow-gpt-drama', name: 'GPT 剧本', release: '1.0', stage: 'available', delivery: 'cloud', description: '通用剧本流程，覆盖立项、引擎、分集与正文。' },
+      { tier: 'full', skillId: 'howhow-claude-drama', name: 'Claude 剧本', release: '1.1', stage: 'available', delivery: 'cloud', description: '完整编剧规则与多轮过稿，质量最高、消耗最大。' },
     ],
   },
   {
     id: 'drama-storyboard', category: 'drama', name: '漫剧分镜与提示词', defaultTier: 'standard',
     description: '把剧本拆成结构化镜头，并生成图像与视频提示词。',
     tiers: [
-      { tier: 'lite', skillId: 'howhow-astra-visual', name: 'Astra 分镜', release: '1.0', stage: 'planned', delivery: 'cloud', description: '轻量分镜与提示词。' },
-      { tier: 'standard', skillId: 'howhow-gpt-visual', name: 'GPT 分镜', release: '1.0', stage: 'planned', delivery: 'cloud', description: '通用分镜与提示词。' },
-      { tier: 'full', skillId: 'howhow-storyboard', name: 'Claude 分镜', release: '1.1', stage: 'planned', delivery: 'cloud', description: '完整导演规则与模型专用提示词写法，消耗最大。' },
+      { tier: 'lite', skillId: 'howhow-astra-visual', name: 'Astra 分镜', release: '1.0', stage: 'available', delivery: 'cloud', description: '轻量分镜与提示词。' },
+      { tier: 'standard', skillId: 'howhow-gpt-visual', name: 'GPT 分镜', release: '1.0', stage: 'available', delivery: 'cloud', description: '通用分镜与提示词。' },
+      { tier: 'full', skillId: 'howhow-storyboard', name: 'Claude 分镜', release: '1.1', stage: 'available', delivery: 'cloud', description: '完整导演规则与模型专用提示词写法，消耗最大。' },
     ],
   },
 ]

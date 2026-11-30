@@ -10,7 +10,7 @@ export const PRODUCT = Object.freeze({
   englishName: 'Chengguo AI',
   attribution: '基于 DeepSeek Harness 构建',
   attributionEnglish: 'Built on DeepSeek Harness',
-  stage: 'P2',
+  stage: 'P3',
 })
 
 /**
@@ -103,9 +103,9 @@ export const SKILL_FAMILIES = Object.freeze([
     description: '下沉世情漫剧剧本：故事引擎、人物关系网、分集地图与剧本正文。',
     defaultTier: 'standard',
     tiers: Object.freeze([
-      Object.freeze({ tier: 'lite', skillId: 'howhow-astra-drama', name: 'Astra 剧本', release: '1.0', stage: 'planned', delivery: 'cloud', description: '轻量剧本流程，适合快速出分集与试写。' }),
-      Object.freeze({ tier: 'standard', skillId: 'howhow-gpt-drama', name: 'GPT 剧本', release: '1.0', stage: 'planned', delivery: 'cloud', description: '通用剧本流程，覆盖立项、引擎、分集与正文。' }),
-      Object.freeze({ tier: 'full', skillId: 'howhow-claude-drama', name: 'Claude 剧本', release: '1.1', stage: 'planned', delivery: 'cloud', description: '完整编剧规则与多轮过稿，质量最高、消耗最大。' }),
+      Object.freeze({ tier: 'lite', skillId: 'howhow-astra-drama', name: 'Astra 剧本', release: '1.0', stage: 'available', delivery: 'cloud', description: '轻量剧本流程，适合快速出分集与试写。' }),
+      Object.freeze({ tier: 'standard', skillId: 'howhow-gpt-drama', name: 'GPT 剧本', release: '1.0', stage: 'available', delivery: 'cloud', description: '通用剧本流程，覆盖立项、引擎、分集与正文。' }),
+      Object.freeze({ tier: 'full', skillId: 'howhow-claude-drama', name: 'Claude 剧本', release: '1.1', stage: 'available', delivery: 'cloud', description: '完整编剧规则与多轮过稿，质量最高、消耗最大。' }),
     ]),
   }),
   Object.freeze({
@@ -115,12 +115,19 @@ export const SKILL_FAMILIES = Object.freeze([
     description: '把剧本拆成结构化镜头，并生成图像与视频提示词。',
     defaultTier: 'standard',
     tiers: Object.freeze([
-      Object.freeze({ tier: 'lite', skillId: 'howhow-astra-visual', name: 'Astra 分镜', release: '1.0', stage: 'planned', delivery: 'cloud', description: '轻量分镜与提示词。' }),
-      Object.freeze({ tier: 'standard', skillId: 'howhow-gpt-visual', name: 'GPT 分镜', release: '1.0', stage: 'planned', delivery: 'cloud', description: '通用分镜与提示词。' }),
-      Object.freeze({ tier: 'full', skillId: 'howhow-storyboard', name: 'Claude 分镜', release: '1.1', stage: 'planned', delivery: 'cloud', description: '完整导演规则与模型专用提示词写法，消耗最大。' }),
+      Object.freeze({ tier: 'lite', skillId: 'howhow-astra-visual', name: 'Astra 分镜', release: '1.0', stage: 'available', delivery: 'cloud', description: '轻量分镜与提示词。' }),
+      Object.freeze({ tier: 'standard', skillId: 'howhow-gpt-visual', name: 'GPT 分镜', release: '1.0', stage: 'available', delivery: 'cloud', description: '通用分镜与提示词。' }),
+      Object.freeze({ tier: 'full', skillId: 'howhow-storyboard', name: 'Claude 分镜', release: '1.1', stage: 'available', delivery: 'cloud', description: '完整导演规则与模型专用提示词写法，消耗最大。' }),
     ]),
   }),
 ])
+
+/** 本地有技能文件可供 Agent 加载的技能 id：随包正文，或云端技能的薄壳（只有能力说明与调用入口，正文在云端）。 */
+export const PROVIDED_SKILL_IDS = Object.freeze(
+  SKILL_FAMILIES.flatMap(family => family.tiers)
+    .filter(tier => tier.stage === 'available')
+    .map(tier => tier.skillId),
+)
 
 /** 随客户端分发、当前可用的技能 id（技能提供方只暴露这些）。 */
 export const BUNDLED_SKILL_IDS = Object.freeze(

@@ -14,7 +14,7 @@ import path from 'node:path'
 import { defaultSkillBinding, resolveSkillTier } from '../product.js'
 
 /** P1 只开放小说；drama 在 P3 开放。 */
-export const PROJECT_TYPES = ['novel']
+export const PROJECT_TYPES = ['novel', 'drama']
 export const GATEWAY_MODES = ['managed', 'customer']
 
 const ID_RE = /^p-[a-z0-9]{8}$/

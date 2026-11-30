@@ -1,0 +1,8 @@
+{
+  "skillId": "howhow-claude-drama",
+  "entry": "SKILL.md",
+  "stages": {
+    "story": ["references/01-世情引擎.md", "references/08-题材卡与热点.md", "references/09-观众站队与兑现.md", "references/10-出彩.md"],
+    "script": ["references/02-分集地图.md", "references/03-正文与对白.md", "references/09-观众站队与兑现.md", "references/10-出彩.md"]
+  }
+}

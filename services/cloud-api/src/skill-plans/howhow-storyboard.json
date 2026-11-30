@@ -1,0 +1,8 @@
+{
+  "skillId": "howhow-storyboard",
+  "entry": "SKILL.md",
+  "stages": {
+    "storyboard": ["references/03-分镜.md", "references/04-分段.md"],
+    "prompts": ["models/h3/写法.md", "models/h3/h3-prompt-writing/references/ref-en.txt"]
+  }
+}

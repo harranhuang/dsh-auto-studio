@@ -18,6 +18,7 @@ import type { Database } from './db.ts'
 import { HttpError } from './errors.ts'
 import { CARD_TYPES, type CardType, Licensing } from './licensing.ts'
 import { type ChatBody, SseUsageTap, Upstream, estimateHold, readUsage } from './proxy.ts'
+import { MAX_INPUT_CHARS, SkillLibrary, isSkillStage, runSkill } from './skill-runner.ts'
 import { ALL_SKILL_IDS, catalogWith } from './skills.ts'
 
 export interface AppDeps {
@@ -36,6 +37,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const upstream = new Upstream(db, config.secretKey)
   const admins = new Admins(db, config, licensing.signer)
   const attempts = new Attempts(db)
+  const skills = new SkillLibrary(config.skillsDir)
 
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -249,6 +251,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (tap.usage) await billing.settle(usageId, { model, usage: tap.usage, latencyMs })
     else await billing.release(usageId, { errorCode: failed ?? 'usage_missing', latencyMs })
     return reply
+  })
+
+  /** 云端技能执行：技能正文只在服务器参与模型调用，响应里只有生成结果。 */
+  app.post('/v1/client/skills/run', async (request) => {
+    const auth = await proxyAuth(request)
+    const input = body<{ skillId?: string; stage?: string; instruction?: string; context?: string }>(request)
+    const skillId = String(input.skillId ?? '')
+    const stage = String(input.stage ?? '')
+    const instruction = String(input.instruction ?? '').trim()
+    const context = String(input.context ?? '')
+    if (!ALL_SKILL_IDS.has(skillId) || (await skillListing()).get(skillId) === false) throw new HttpError(404, 'skill_not_found', '技能不可用')
+    if (!isSkillStage(stage) || !skills.supports(skillId, stage)) throw new HttpError(400, 'invalid_stage', '该技能没有这个阶段')
+    if (!instruction || instruction.length > 4000) throw new HttpError(400, 'invalid_instruction', '任务说明为空或过长')
+    if (instruction.length + context.length > MAX_INPUT_CHARS) throw new HttpError(413, 'context_too_large', '项目内容过长，请缩小范围后重试')
+    return runSkill(
+      { billing, upstream, library: skills, fetch: upstreamFetch, warn: message => app.log.warn(message) },
+      { accountId: auth.account.id, deviceId: auth.deviceId },
+      { skillId, stage, instruction, context, appVersion: String(request.headers['x-chengguo-app-version'] ?? '') },
+    )
   })
 
   /* ---------------------------------------------------------------- 管理员 */

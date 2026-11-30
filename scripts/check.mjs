@@ -35,7 +35,7 @@ async function rejects(fn, pattern, label) {
 }
 
 // 1) 语法与 JSON
-const sources = ['index.js', 'preset.js', 'client.js', 'product.js', 'lib/projects.js', 'lib/novel.js', 'lib/novel-checks.js', 'lib/novel-export.js', 'lib/novel-project.js', 'lib/skills.js', 'lib/cloud.js', 'lib/cloud-state.js']
+const sources = ['index.js', 'preset.js', 'client.js', 'product.js', 'lib/projects.js', 'lib/novel.js', 'lib/novel-checks.js', 'lib/novel-export.js', 'lib/novel-project.js', 'lib/drama.js', 'lib/drama-model.js', 'lib/drama-csv.js', 'lib/drama-project.js', 'lib/drama-tools.js', 'lib/drama-routes.js', 'lib/drama-skills.js', 'lib/skills.js', 'lib/cloud.js', 'lib/cloud-state.js']
 for (const file of sources) {
   const result = spawnSync(process.execPath, ['--check', path.join(bundle, file)], { stdio: 'pipe', encoding: 'utf8' })
   if (result.status !== 0) fail(`${file} syntax: ${result.stderr}`)

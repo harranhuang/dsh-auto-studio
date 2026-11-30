@@ -1,0 +1,8 @@
+{
+  "skillId": "howhow-gpt-visual",
+  "entry": "SKILL.md",
+  "stages": {
+    "storyboard": ["references/storyboard-stage.md", "references/production-profile.md"],
+    "prompts": ["references/h3-adapter.md", "references/output-contract.md"]
+  }
+}

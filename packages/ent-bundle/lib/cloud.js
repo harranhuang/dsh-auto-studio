@@ -23,6 +23,8 @@ const ACCESS_REF = 'CHENGGUO_ACCESS_TOKEN'
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
 const HEARTBEAT_MS = 60 * 1000
 const REQUEST_TIMEOUT_MS = 15 * 1000
+/** 云端技能执行一次可能生成数分钟；云端自身上限 280 秒，这里留出余量。 */
+const SKILL_TIMEOUT_MS = 300 * 1000
 
 /** 云端地址：发行版固定为产品域名；开发时可用 CHENGGUO_CLOUD_BASE_URL 指向本机。 */
 export function cloudBaseUrl() {
@@ -155,6 +157,14 @@ export class CloudClient {
     return this.request('GET', '/v1/client/ledger', undefined, await this.requireAccess())
   }
 
+  /**
+   * 云端技能执行：只提交任务说明与项目上下文，返回生成结果（text、model、usage、chargedYuan）。
+   * 技能正文只在云端参与模型调用，不会出现在这里的返回值里，也就不会进入本地会话记录。
+   */
+  async runSkill({ skillId, stage, instruction, context }) {
+    return this.request('POST', '/v1/client/skills/run', { skillId, stage, instruction, context }, await this.requireAccess(), SKILL_TIMEOUT_MS)
+  }
+
   async skills() {
     return this.request('GET', '/v1/client/skills', undefined, await this.requireAccess())
   }
@@ -276,7 +286,7 @@ export class CloudClient {
     this.accessExpiresAt = 0
   }
 
-  async request(method, pathname, body, accessToken) {
+  async request(method, pathname, body, accessToken, timeoutMs = REQUEST_TIMEOUT_MS) {
     let response
     try {
       response = await fetch(cloudBaseUrl() + pathname, {

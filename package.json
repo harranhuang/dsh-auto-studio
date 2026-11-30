@@ -5,9 +5,10 @@
   "type": "module",
   "description": "橙果AI：基于 DeepSeek Harness 构建的文娱垂直 Agent 桌面产品",
   "scripts": {
-    "check": "node scripts/check.mjs && node scripts/verify-product.mjs",
+    "check": "node scripts/check.mjs && node scripts/check-drama.mjs && node scripts/verify-product.mjs",
     "check:product": "node scripts/verify-product.mjs",
-    "check:bundle": "node scripts/check.mjs"
+    "check:bundle": "node scripts/check.mjs",
+    "check:drama": "node scripts/check-drama.mjs"
   },
   "workspaces": [
     "packages/*"

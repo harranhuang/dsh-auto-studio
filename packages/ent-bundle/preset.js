@@ -26,6 +26,7 @@ import {
 import { analyzeText, checkNovel } from './lib/novel-checks.js'
 import { exportNovelDelivery } from './lib/novel-export.js'
 import { createNovelProject, saveNovelReview } from './lib/novel-project.js'
+import { DRAMA_TOOL_DEFS } from './lib/drama-tools.js'
 import { registerOfficialSkills } from './lib/skills.js'
 
 export const name = 'ent-tools'
@@ -42,12 +43,18 @@ const ARTIFACT_KEYS = Object.keys(ARTIFACTS)
 /** 未显式给 projectId 时使用工作台当前项目；两者都没有则报错，绝不猜测。 */
 async function resolveProjectId(projectId) {
   if (typeof projectId === 'string' && projectId) {
-    await getProject(projectId)
+    assertNovel(await getProject(projectId))
     return projectId
   }
   const active = await getActiveProject()
   if (!active.projectId) throw new Error('no active project: ask the user to select or create a novel project in the 橙果AI workbench, or call ent_novel_create')
+  assertNovel(await getProject(active.projectId))
   return active.projectId
+}
+
+/** 小说工具只处理小说项目；当前项目是漫剧时直接指向对应的 ent_drama_* 工具，而不是报“未初始化”。 */
+function assertNovel(project) {
+  if (project.type !== 'novel') throw new Error(`project "${project.title}" is a ${project.type} project; use the ent_${project.type}_* tools instead`)
 }
 
 const PROJECT_ID = { type: 'string', description: 'Project id (p-xxxxxxxx). Omit to use the workbench active project.' }
@@ -232,8 +239,8 @@ function guarded(definition) {
 
 export function apply(ctx) {
   registerOfficialSkills(ctx)
-  for (const definition of TOOL_DEFS) {
+  for (const definition of [...TOOL_DEFS, ...DRAMA_TOOL_DEFS]) {
     ctx.effect(() => ctx.tools.register({ ...guarded(definition), output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] P2 preset ready: ${TOOL_DEFS.length} novel tools + official skills`)
+  ctx.logger?.info?.(`[ent-bundle] P3 preset ready: ${TOOL_DEFS.length} novel tools + ${DRAMA_TOOL_DEFS.length} drama tools + official skills`)
 }

@@ -1,0 +1,269 @@
+#!/usr/bin/env node
+/**
+ * 橙果AI P3 漫剧数据层检查（CI 与本机）。不调用任何模型，不需要 DSH 运行时：
+ * 阶段与门禁、按镜修改、镜号重排、CSV preview→validate→apply 往返、确定性检查。
+ *
+ * 用法：node scripts/check-drama.mjs
+ */
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const lib = file => import(pathToFileURL(path.join(root, 'packages', 'ent-bundle', 'lib', file)).href)
+const tmp = await mkdtemp(path.join(tmpdir(), 'chengguo-drama-'))
+// 项目根目录指向临时目录，不碰真实项目。
+process.env.ENT_STUDIO_ROOT = tmp
+const ok = message => console.log('ok:', message)
+const rejects = async (fn, pattern, label) => {
+  try { await fn() } catch (error) {
+    assert.match(String(error?.message), pattern, `${label}: unexpected error ${error?.message}`)
+    return
+  }
+  assert.fail(`${label}: expected rejection`)
+}
+
+try {
+  const drama = await lib('drama.js')
+  const model = await lib('drama-model.js')
+  const csv = await lib('drama-csv.js')
+  const { createDramaProject } = await lib('drama-project.js')
+  const by = '测试账户'
+
+  // 1) 项目、阶段门、产物骨架、历史快照与门禁失效
+  const { project } = await createDramaProject({ title: '检查样板', targetSeconds: 60 })
+  const id = project.id
+  const gate = name => drama.approveGate({ projectId: id, gate: name, approvedBy: by })
+  const stage = name => drama.setStage({ projectId: id, stage: name })
+  const read = artifact => drama.readArtifact({ projectId: id, artifact })
+  const save = (artifact, content) => drama.saveArtifact({ projectId: id, artifact, content })
+  assert.equal(project.type, 'drama')
+  assert.equal((await drama.readState(id)).stage, 'D0')
+  await rejects(() => stage('D1'), /requires G0/, 'D1 needs G0')
+  await rejects(() => gate('G0'), /unfilled/, 'G0 blocked by placeholders')
+  await rejects(() => drama.saveCast({ projectId: id, scenes: [] }), /belongs to stage D2/, 'cast before D2')
+  await rejects(() => save('story', '# 只有一行'), /template structure/, 'skeleton must be kept')
+  const story = (await read('story')).content.replaceAll('待填写', '已填')
+  await save('story', story)
+  await gate('G0')
+  const changed = await save('story', `${story}补充`)
+  assert.deepEqual(changed.revokedGates, ['G0'])
+  assert.ok(changed.historyFile)
+  await gate('G0')
+  await stage('D1')
+  await rejects(() => stage('D3'), /one step/, 'one step at a time')
+  await save('script', (await read('script')).content.replaceAll('待填写', '第一场'))
+  await gate('G1')
+  await stage('D2')
+  ok('stage gates, template skeleton, history snapshot and gate invalidation')
+
+  // 2) 人物、场次、12 镜与确定性检查
+  const characters = [{ id: 'C01', name: '我', description: '重生的女主角' }, { id: 'C02', name: '奶奶', description: '固执的老人' }]
+  const scenes = [1, 2, 3].map(n => ({ id: model.sceneId('E001', n), order: n, title: `场次${n}`, location: '家中', summary: '' }))
+  await drama.saveCast({ projectId: id, characters, scenes })
+  await rejects(() => drama.addShot({ projectId: id, scene: 'E001-S09' }), /not found/, 'unknown scene')
+  await rejects(() => drama.addShot({ projectId: id, scene: scenes[0].id, fields: { order: 3 } }), /unknown shot field/, 'protected field')
+  for (const scene of scenes) {
+    for (let n = 1; n <= 4; n += 1) {
+      await drama.addShot({ projectId: id, scene: scene.id, fields: { framing: '中景', camera: '固定', action: `${scene.id}动作${n}`, dialogue: n === 1 ? '台词，带逗号' : '', duration_seconds: 5, characters: ['C01'] } })
+    }
+  }
+  let doc = await drama.readStoryboard(id)
+  assert.deepEqual(doc.shots.map(shot => shot.order), Array.from({ length: 12 }, (_, i) => i + 1))
+  assert.equal(doc.shots[4].id, 'E001-S02-SH005')
+  assert.equal(doc.shots[11].id, 'E001-S03-SH012')
+  const first = doc.shots[0].id
+  const report = await drama.checkDrama({ projectId: id })
+  assert.equal(report.errors, 0)
+  assert.equal(report.totalSeconds, 60)
+  assert.equal(report.missingPrompts.length, 24)
+  const long = await drama.updateShot({ projectId: id, shot: first, fields: { duration_seconds: 20 } })
+  assert.ok(long.issues.some(issue => issue.includes('不得超过')))
+  await drama.updateShot({ projectId: id, shot: first, fields: { duration_seconds: 5 } })
+  const dangling = await drama.updateShot({ projectId: id, shot: first, fields: { characters: ['C99'] } })
+  assert.ok(dangling.issues.some(issue => issue.includes('C99')))
+  await drama.updateShot({ projectId: id, shot: first, fields: { characters: ['C01'] } })
+  assert.equal((await drama.checkDrama({ projectId: id })).errors, 0)
+  ok('12 shots, continuous numbering, duration and reference checks')
+
+  // 3) 提示词门禁：缺提示词时 G2 可批、G3 不可批；按镜写提示词不动其他镜头，也不让分镜门禁失效
+  await gate('G2')
+  await stage('D3')
+  await rejects(() => gate('G3'), /storyboard check found/, 'G3 needs every prompt')
+  const before = await drama.readStoryboard(id)
+  const target = before.shots[4].id
+  const one = await drama.updateShot({ projectId: id, shot: target, fields: { image_prompt: '图像提示词', video_prompt: '视频提示词', reference_slots: [{ kind: 'character', ref: 'C01' }] } })
+  assert.deepEqual(one.revokedGates, [])
+  assert.equal((await drama.readState(id)).gates.G2.approved, true)
+  const afterOne = await drama.readStoryboard(id)
+  afterOne.shots.forEach((shot, index) => { if (shot.id !== target) assert.deepEqual(shot, before.shots[index]) })
+  const badSlot = await drama.updateShot({ projectId: id, shot: target, fields: { reference_slots: [{ kind: 'character', ref: 'C99' }] } })
+  assert.ok(badSlot.issues.some(issue => issue.includes('C99')))
+  for (const shot of afterOne.shots) {
+    await drama.updateShot({ projectId: id, shot: shot.id, fields: { image_prompt: `图像-${shot.id}`, negative_prompt: '低清晰度, 多余手指', video_prompt: `视频-${shot.id}`, reference_slots: [{ kind: 'character', ref: 'C01' }] } })
+  }
+  const full = await drama.checkDrama({ projectId: id, requirePrompts: true })
+  assert.equal(full.errors, 0)
+  assert.equal(full.missingPrompts.length, 0)
+  await gate('G3')
+  await stage('D4')
+  ok('prompt gate: per-shot edits leave other shots and the storyboard gate untouched')
+
+  // 4) CSV：导出 → 预览 → 校验 → 应用；往返不丢字段，坏导入被拦下
+  const nasty = '特写,"镜头"\n第二行'
+  await drama.updateShot({ projectId: id, shot: target, fields: { video_prompt: nasty, reference_slots: [{ kind: 'character', ref: 'C01' }, { kind: 'prop', ref: '玉镯', asset_id: 'A-7' }] } })
+  await gate('G3')
+  const exported = await drama.exportStoryboardCsv(id)
+  const raw = await readFile(path.join(tmp, id, exported.file), 'utf8')
+  assert.equal(raw.charCodeAt(0), 0xFEFF)
+  const parsed = csv.parseCsv(raw)
+  assert.equal(parsed.length, 13)
+  assert.equal(parsed[5][parsed[0].indexOf('视频提示词')], nasty)
+  const same = await drama.previewStoryboardCsv({ projectId: id, csv: raw })
+  assert.equal(same.ok, true)
+  assert.equal(same.rows, 12)
+  assert.equal(same.changes.length, 0)
+  const doc2 = await drama.readStoryboard(id)
+  const edited = structuredClone(doc2)
+  edited.shots[2].image_prompt = '改过的图像提示词'
+  const editedCsv = csv.storyboardToCsv(edited)
+  const pv = await drama.previewStoryboardCsv({ projectId: id, csv: editedCsv })
+  assert.equal(pv.ok, true)
+  assert.equal(pv.changedShots, 1)
+  assert.deepEqual(pv.changes.map(item => `${item.shot}:${item.field}`), [`${doc2.shots[2].id}:image_prompt`])
+  await rejects(() => drama.applyStoryboardCsv({ projectId: id, csv: editedCsv, hash: 'x' }), /hash does not match/, 'wrong hash')
+  const applied = await drama.applyStoryboardCsv({ projectId: id, csv: editedCsv, hash: pv.hash })
+  assert.equal(applied.applied, 1)
+  assert.deepEqual(applied.revokedGates, ['G3'])
+  assert.equal((await drama.readStoryboard(id)).shots[2].image_prompt, '改过的图像提示词')
+  assert.equal((await drama.readState(id)).gates.G2.approved, true)
+  const ghost = csv.storyboardToCsv(doc2).replace(doc2.shots[0].id, 'E001-S01-SH099')
+  const blocked = await drama.previewStoryboardCsv({ projectId: id, csv: ghost })
+  assert.equal(blocked.ok, false)
+  assert.ok(blocked.errors.some(error => error.includes('不存在')))
+  await rejects(() => drama.applyStoryboardCsv({ projectId: id, csv: ghost, hash: blocked.hash }), /import blocked/, 'blocked import')
+  const moved = structuredClone(doc2)
+  moved.shots[0].scene_id = 'E001-S02'
+  const movedPreview = await drama.previewStoryboardCsv({ projectId: id, csv: csv.storyboardToCsv(moved) })
+  assert.ok(movedPreview.errors.some(error => error.includes('场次')))
+  const badColumn = await drama.previewStoryboardCsv({ projectId: id, csv: '镜号,奇怪列\nE001-S01-SH001,x' })
+  assert.ok(badColumn.errors.some(error => error.includes('未知列')))
+  ok('CSV export/preview/apply round trip keeps every field; bad imports are blocked')
+
+  // 5) 删镜与插镜后镜号整集重排，工作台状态能从场次定位到每个镜头
+  await drama.deleteShot({ projectId: id, shot: doc2.shots[3].id })
+  let doc3 = await drama.readStoryboard(id)
+  assert.equal(doc3.shots.length, 11)
+  assert.deepEqual(doc3.shots.map(shot => shot.order), Array.from({ length: 11 }, (_, i) => i + 1))
+  assert.equal(doc3.shots[10].id, 'E001-S03-SH011')
+  await drama.addShot({ projectId: id, scene: 'E001-S01', after: doc3.shots[0].id, fields: { action: '补一镜', duration_seconds: 5 } })
+  doc3 = await drama.readStoryboard(id)
+  assert.equal(doc3.shots.length, 12)
+  assert.equal(doc3.shots[1].id, 'E001-S01-SH002')
+  assert.equal(doc3.shots[11].id, 'E001-S03-SH012')
+  const state = await drama.readState(id)
+  assert.equal(state.gates.G2.approved, false)
+  assert.equal(state.gates.G3.approved, false)
+  const status = await drama.dramaStatus(id)
+  assert.equal(status.scenes.flatMap(scene => scene.shots).length, 12)
+  assert.equal(status.unassignedShots.length, 0)
+  assert.equal(status.scenes[0].shots[1].has_image_prompt, false)
+  ok('delete/insert renumbering and scene-to-shot status')
+
+  // 6) Agent 工具边界：没有批准门禁、采纳或整集重写分镜的工具；镜号、镜序、场次不可由 Agent 修改
+  const { DRAMA_TOOL_DEFS } = await lib('drama-tools.js')
+  const names = DRAMA_TOOL_DEFS.map(tool => tool.name)
+  assert.equal(new Set(names).size, names.length)
+  assert.ok(names.every(name => name.startsWith('ent_drama_')))
+  assert.ok(!names.some(name => /approve|revoke|accept|gate|storyboard_save|write_file/.test(name)), 'no gate approval or whole-storyboard write tool')
+  for (const required of ['ent_drama_status', 'ent_drama_shot_update', 'ent_drama_check', 'ent_drama_csv_preview', 'ent_drama_csv_apply']) assert.ok(names.includes(required), `${required} missing`)
+  const update = DRAMA_TOOL_DEFS.find(tool => tool.name === 'ent_drama_shot_update')
+  assert.equal(update.parameters.properties.fields.additionalProperties, false)
+  for (const protectedField of ['id', 'order', 'scene_id']) assert.ok(!(protectedField in update.parameters.properties.fields.properties), `${protectedField} must not be editable`)
+  ok('agent tool boundary: no gate approval or whole-episode rewrite; shot id, order and scene are protected')
+
+  // 7) 云端技能执行（桌面端）：模拟云端客户端，验证结果落盘、只回摘要、按批处理与保护
+  const { setCloudClient } = await lib('cloud-state.js')
+  const { runDramaSkill, MAX_BATCH } = await lib('drama-skills.js')
+  assert.equal(MAX_BATCH, 16)
+  assert.ok(DRAMA_TOOL_DEFS.some(tool => tool.name === 'ent_drama_skill_run'))
+  const tail = (context, title) => context.split('## ' + title + '\n')[1].trim()
+  const STORY = '当前故事方案（保留全部标题与字段，替换待填写）'
+  const SCRIPT = '当前剧本（保留全部标题与字段，替换待填写）'
+  const board = { characters: [{ id: 'a', name: '我' }, { id: 'b', name: '奶奶' }], scenes: [{ id: 's1', title: '考场' }, { id: 's2', title: '家中' }], shots: [] }
+  for (let n = 0; n < 20; n += 1) board.shots.push({ scene_id: n < 10 ? 's1' : 's2', duration_seconds: 4, framing: '中景', action: `动作${n}`, characters: [n % 2 ? '奶奶' : 'a'] })
+  const replies = {
+    story: args => tail(args.context, STORY).replaceAll('待填写', '已填'),
+    script: args => tail(args.context, SCRIPT).replaceAll('待填写', '第一场：考场'),
+    storyboard: () => ['```json', JSON.stringify(board), '```'].join('\n'),
+    prompts: args => JSON.stringify({ shots: JSON.parse(tail(args.context, '待写提示词的镜头')).map(row => ({ id: row.id, image_prompt: `图-${row.id}`, negative_prompt: '低清', video_prompt: `视频-${row.id}` })) }),
+  }
+  const seen = []
+  let broken = false
+  setCloudClient({ snapshot: () => ({ locked: false }), runSkill: async args => { seen.push(args); return { text: broken ? '不是JSON' : replies[args.stage](args), model: 'mock', usage: { inputTokens: 10, outputTokens: 5 }, chargedYuan: '0.001' } } })
+  const made = await createDramaProject({ title: '云端技能样板', targetSeconds: 60 })
+  const pid = made.project.id
+  const approve = name => drama.approveGate({ projectId: pid, gate: name, approvedBy: by })
+  const go = name => drama.setStage({ projectId: pid, stage: name })
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'script' }), /runs from stage D1/, 'script before D1')
+  await drama.saveSource({ projectId: pid, content: '素材：奶奶的小抄。' })
+  const storyRun = await runDramaSkill({ projectId: pid, stage: 'story' })
+  assert.equal(storyRun.skill, 'howhow-gpt-drama')
+  assert.equal(storyRun.unfilledLines, 0)
+  assert.equal(storyRun.chargedYuan, '0.001')
+  assert.ok(!('text' in storyRun) && !JSON.stringify(storyRun).includes('已填'), 'only a summary comes back to the agent')
+  assert.ok(seen[0].context.includes('素材：奶奶的小抄。'))
+  await approve('G0')
+  await go('D1')
+  await runDramaSkill({ projectId: pid, stage: 'script' })
+  assert.ok(seen.at(-1).context.includes('故事方案（用户已批准）') && !seen.at(-1).context.includes('素材：奶奶'), 'source is sent only on request')
+  await approve('G1')
+  await go('D2')
+  const sb = await runDramaSkill({ projectId: pid, stage: 'storyboard' })
+  assert.equal(sb.shots, 20)
+  assert.equal(sb.check.ok, true)
+  const built = await drama.readStoryboard(pid)
+  assert.deepEqual(built.characters.map(item => item.id), ['C01', 'C02'])
+  assert.equal(built.shots[0].id, 'E001-S01-SH001')
+  assert.equal(built.shots[19].id, 'E001-S02-SH020')
+  assert.deepEqual(built.shots[1].characters, ['C02'])
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'storyboard' }), /already has 20 shots/, 'no silent regenerate')
+  await approve('G2')
+  await go('D3')
+  const firstRun = await runDramaSkill({ projectId: pid, stage: 'prompts' })
+  assert.equal(firstRun.applied, MAX_BATCH)
+  assert.equal(firstRun.remaining, 4)
+  const secondRun = await runDramaSkill({ projectId: pid, stage: 'prompts' })
+  assert.equal(secondRun.applied, 4)
+  assert.equal(secondRun.remaining, 0)
+  assert.deepEqual([firstRun.notReturned, secondRun.notReturned], [[], []])
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts' }), /already has all three/, 'nothing left to write')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S09-SH999'] }), /unknown shot id/, 'unknown shot')
+  assert.equal((await drama.checkDrama({ projectId: pid, requirePrompts: true })).errors, 0)
+  assert.equal((await drama.readState(pid)).gates.G2.approved, true, 'prompt runs leave the storyboard gate alone')
+  broken = true
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /kept at runs/, 'unparsable result is kept, not lost')
+  broken = false
+  assert.equal((await readdir(path.join(tmp, pid, 'runs'))).length, 1)
+  setCloudClient(undefined)
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /cloud client is not available/, 'needs the cloud client')
+  ok('cloud skill run: results land in the project, only a summary returns, 16-shot batches, no silent regenerate, raw result kept on parse failure')
+
+  // 8) 薄壳：云端技能在客户端包里只有一个很小的 SKILL.md，没有分册、脚本或示例
+  const { SKILL_FAMILIES } = await lib('../product.js')
+  const cloudSkills = SKILL_FAMILIES.flatMap(family => family.tiers).filter(tier => tier.delivery === 'cloud')
+  assert.equal(cloudSkills.length, 6)
+  for (const tier of cloudSkills) {
+    const dir = path.join(root, 'packages', 'ent-bundle', 'skills', tier.skillId)
+    assert.deepEqual(await readdir(dir, { recursive: true }), ['SKILL.md'], `${tier.skillId} must ship only SKILL.md`)
+    const shell = await readFile(path.join(dir, 'SKILL.md'), 'utf8')
+    assert.ok(shell.length < 4000 && shell.includes('ent_drama_skill_run'), `${tier.skillId} must be a thin shell`)
+  }
+  ok('thin shells: 6 cloud skills ship a single small SKILL.md, no references, scripts or examples')
+
+  console.log('drama checks passed')
+} finally {
+  await rm(tmp, { recursive: true, force: true })
+}

@@ -1,0 +1,8 @@
+{
+  "skillId": "howhow-astra-drama",
+  "entry": "SKILL.md",
+  "stages": {
+    "story": ["references/audience-and-product.md", "references/story-architecture.md", "references/original-mode.md", "references/blockbuster-iteration.md"],
+    "script": ["references/episode-map.md", "references/screenplay-writing.md", "references/character-and-dialogue-craft.md", "references/production-review.md"]
+  }
+}

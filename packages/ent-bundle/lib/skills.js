@@ -4,8 +4,8 @@
  * 通过 DSH 正式的 ctx.skills.registerProvider 暴露随包技能；由于本模块在「橙果AI」preset
  * 作用域内挂载，技能只出现在橙果AI会话里，不写入用户的 $DSH_HOME/skills。
  *
- * 当前只提供 delivery=bundled 的技能。P3 起 delivery=cloud 的技能不在本地提供正文，
- * 而是以云端执行工具的形式出现（见 README 2.5.1）。
+ * delivery=bundled 的技能提供完整正文；delivery=cloud 的技能只提供「薄壳」SKILL.md
+ * （能力说明与调用入口），正文留在云端，由 ent_drama_skill_run 调用执行（见 README 2.5.1）。
  *
  * P2：未授权或离线时目录为空；管理员在后台下架的技能也不进入目录（以云端目录为准）。
  */
@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { BUNDLED_SKILL_IDS } from '../product.js'
+import { PROVIDED_SKILL_IDS } from '../product.js'
 import { getActiveProject, getProject, onSkillSelectionChange } from './projects.js'
 
 const SKILLS_ROOT = fileURLToPath(new URL('../skills/', import.meta.url))
@@ -133,7 +133,7 @@ async function boundSkillIds() {
   if (!active.projectId) return []
   const project = await getProject(active.projectId)
   const bound = Object.values(project.skills ?? {}).map(entry => entry?.skillId).filter(Boolean)
-  return BUNDLED_SKILL_IDS.filter(skillId => bound.includes(skillId) && (!listed || listed.has(skillId)))
+  return PROVIDED_SKILL_IDS.filter(skillId => bound.includes(skillId) && (!listed || listed.has(skillId)))
 }
 
 /** 云端目录里仍在架的技能 id；拿不到时（例如测试环境没有云端客户端）返回 undefined，不做过滤。 */
