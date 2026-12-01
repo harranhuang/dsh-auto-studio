@@ -17,8 +17,10 @@ import type { CloudConfig } from './config.ts'
 import type { Database } from './db.ts'
 import { HttpError } from './errors.ts'
 import { CARD_TYPES, type CardType, Licensing } from './licensing.ts'
-import { type ChatBody, SseUsageTap, Upstream, estimateHold, readUsage } from './proxy.ts'
+import { type ChatBody, SseUsageTap, Upstream, estimateHold, isKeySlot, readUsage, slotFor } from './proxy.ts'
 import { MAX_IMAGE_PROMPT_CHARS, isImageSize, runImage } from './image-runner.ts'
+import { Catalog } from './catalog.ts'
+import { MAX_GATEWAY_INPUT_CHARS, listGatewayModels, resolveGatewayModel, runGateway } from './gateway-runner.ts'
 import { SkillJobs } from './skill-jobs.ts'
 import { MAX_INPUT_CHARS, SkillLibrary, isSkillStage, runSkill } from './skill-runner.ts'
 import { ALL_SKILL_IDS, catalogWith } from './skills.ts'
@@ -39,11 +41,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const licensing = new Licensing(db, config)
   const billing = new Billing(db)
   const upstream = new Upstream(db, config.secretKey)
+  const catalog = new Catalog(db, upstream, upstreamFetch)
   const admins = new Admins(db, config, licensing.signer)
   const attempts = new Attempts(db)
   const skills = new SkillLibrary(config.skillsDir)
   const skillJobs = new SkillJobs(deps.skillJobs)
   const imageJobs = new SkillJobs(deps.skillJobs)
+  const gatewayJobs = new SkillJobs(deps.skillJobs)
 
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -194,7 +198,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const input = body<ChatBody>(request)
     const model = await billing.model(String(input.model ?? ''))
     if (!model || !model.enabled || model.kind !== 'text') throw new HttpError(404, 'model_not_found', '模型不可用')
-    const settings = await upstream.settings()
+    const settings = await upstream.settings(slotFor(model))
     if (!settings.apiKey) throw new HttpError(503, 'upstream_unconfigured', '服务暂未就绪，请稍后再试')
 
     const { amount, maxOutput } = estimateHold(model, input)
@@ -331,6 +335,52 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.get<{ Params: { id: string } }>('/v1/client/images/jobs/:id', async (request, reply) => {
     const auth = await clientAuth(request)
     const job = imageJobs.get(auth.account.id, request.params.id)
+    if (!job) throw new HttpError(404, 'job_not_found', '任务不存在或已过期，请重新发起')
+    return reply.header('cache-control', 'no-store').send(job)
+  })
+
+  /**
+   * 通用网关调用（P4.5）：管家按模型目录选模型，云端按模型类型转发到白名单路径（图像生成、文本补全）。
+   * 与图像、技能任务同一套“提交即返回、短请求轮询”；预扣、结算、失败退回与单次金额上限都在云端，
+   * 管家只拿到结果、模型和扣费，看不到上游地址和 Key。
+   */
+  app.get('/v1/client/gateway/models', async (request) => {
+    await proxyAuth(request)
+    return { models: (await listGatewayModels(billing)).map(model => ({ ...publicModel(model), usageGuide: model.usage_guide })) }
+  })
+
+  app.post('/v1/client/gateway/jobs', async (request, reply) => {
+    const auth = await proxyAuth(request)
+    const input = body<{ model?: string; prompt?: string; system?: string; context?: string; size?: string }>(request)
+    const model = await resolveGatewayModel(billing, String(input.model ?? ''))
+    const prompt = String(input.prompt ?? '').trim()
+    const system = input.system === undefined || input.system === '' ? undefined : String(input.system)
+    const context = input.context === undefined || input.context === '' ? undefined : String(input.context)
+    const size = input.size === undefined || input.size === '' ? undefined : String(input.size)
+    if (!prompt) throw new HttpError(400, 'invalid_prompt', '提示词不能为空')
+    if (model.kind === 'image') {
+      if (prompt.length > MAX_IMAGE_PROMPT_CHARS) throw new HttpError(400, 'invalid_prompt', `图像提示词超过 ${MAX_IMAGE_PROMPT_CHARS} 字`)
+      if (size !== undefined && !isImageSize(size)) throw new HttpError(400, 'invalid_size', '图片尺寸格式应为 宽x高，例如 1024x1536')
+    } else if (prompt.length + (system?.length ?? 0) + (context?.length ?? 0) > MAX_GATEWAY_INPUT_CHARS) {
+      throw new HttpError(413, 'context_too_large', '内容过长，请缩小范围后重试')
+    }
+    const appVersion = String(request.headers['x-chengguo-app-version'] ?? '')
+    const jobId = gatewayJobs.start(
+      auth.account.id,
+      () => runGateway(
+        { billing, upstream, fetch: upstreamFetch, warn: message => app.log.warn(message) },
+        { accountId: auth.account.id, deviceId: auth.deviceId },
+        model,
+        { prompt, ...(system ? { system } : {}), ...(context ? { context } : {}), ...(size ? { size } : {}), appVersion },
+      ),
+      error => request.log.error({ err: error }, 'unhandled error in gateway job'),
+    )
+    return reply.status(202).send({ jobId })
+  })
+
+  app.get<{ Params: { id: string } }>('/v1/client/gateway/jobs/:id', async (request, reply) => {
+    const auth = await clientAuth(request)
+    const job = gatewayJobs.get(auth.account.id, request.params.id)
     if (!job) throw new HttpError(404, 'job_not_found', '任务不存在或已过期，请重新发起')
     return reply.header('cache-control', 'no-store').send(job)
   })
@@ -542,11 +592,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     try {
       await db.query(
         `INSERT INTO models (id, display_name, kind, upstream_model, enabled, context_window, max_output_tokens, price_input_per_m, price_output_per_m,
-                             price_per_image, price_per_second, cost_input_per_m, cost_output_per_m, cost_per_image, cost_per_second, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+                             price_per_image, price_per_second, cost_input_per_m, cost_output_per_m, cost_per_image, cost_per_second, sort_order, key_slot, usage_guide)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [id, values.display_name, values.kind, values.upstream_model, values.enabled, values.context_window, values.max_output_tokens,
           values.price_input_per_m, values.price_output_per_m, values.price_per_image, values.price_per_second,
-          values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order],
+          values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? ''],
       )
     } catch (error) {
       if (/unique|duplicate/i.test(String((error as Error).message)) || (error as { code?: string }).code === '23505') throw new HttpError(409, 'exists', '模型 ID 已存在')
@@ -565,11 +615,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await db.query(
       `UPDATE models SET display_name = $2, kind = $3, upstream_model = $4, enabled = $5, context_window = $6, max_output_tokens = $7,
               price_input_per_m = $8, price_output_per_m = $9, price_per_image = $10, price_per_second = $11,
-              cost_input_per_m = $12, cost_output_per_m = $13, cost_per_image = $14, cost_per_second = $15, sort_order = $16, updated_at = now()
+              cost_input_per_m = $12, cost_output_per_m = $13, cost_per_image = $14, cost_per_second = $15, sort_order = $16, key_slot = $17, usage_guide = $18, updated_at = now()
         WHERE id = $1`,
       [id, values.display_name, values.kind, values.upstream_model, values.enabled, values.context_window, values.max_output_tokens,
         values.price_input_per_m, values.price_output_per_m, values.price_per_image, values.price_per_second,
-        values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order],
+        values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? ''],
     )
     await log(request, admin, 'model.update', id, input)
     return adminModel((await billing.model(id))!)
@@ -579,16 +629,19 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   adminRoute('GET', '/upstream', async () => upstream.describe())
 
   adminRoute('PATCH', '/upstream', async (request, admin) => {
-    const input = body<{ baseUrl?: string; apiKey?: string }>(request)
+    const input = body<{ baseUrl?: string; apiKey?: string; slotKeys?: Record<string, string> }>(request)
     await upstream.update(input)
-    // 操作日志不记录 Key，只记录“更新了 Key”。
-    await log(request, admin, 'upstream.update', 'upstream', { baseUrl: input.baseUrl, apiKeyChanged: input.apiKey !== undefined })
+    // 操作日志不记录 Key，只记录“更新了哪些槽位的 Key”。
+    const changedSlots = Object.entries(input.slotKeys ?? {}).filter(([, value]) => value).map(([slot]) => slot)
+    await log(request, admin, 'upstream.update', 'upstream', { baseUrl: input.baseUrl, apiKeyChanged: input.apiKey !== undefined, slotsChanged: changedSlots })
     return upstream.describe()
   })
 
   /** 用当前上游配置请求 /models，验证地址与 Key 可用（不产生费用）。 */
-  adminRoute('POST', '/upstream/test', async () => {
-    const settings = await upstream.settings()
+  adminRoute('POST', '/upstream/test', async (request) => {
+    const requested = ((request.body ?? {}) as { slot?: unknown }).slot
+    if (requested !== undefined && requested !== '' && !isKeySlot(requested)) throw new HttpError(400, 'invalid_slot', '未知的 Key 槽位')
+    const settings = await upstream.settings(isKeySlot(requested) ? requested : undefined)
     if (!settings.apiKey) throw new HttpError(400, 'upstream_unconfigured', '尚未设置上游 Key')
     const started = Date.now()
     try {
@@ -598,6 +651,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     } catch {
       return { ok: false, status: 0, latencyMs: Date.now() - started, models: [] }
     }
+  })
+
+  /** 手动同步模型目录：用各槽位 Key 发现模型，固定价图像自动对齐价格；新模型默认下架。 */
+  adminRoute('POST', '/catalog/sync', async (request, admin) => {
+    const report = await catalog.sync()
+    await log(request, admin, 'catalog.sync', 'catalog', { seen: report.seen, added: report.added.length, repriced: report.repriced.length, needsPrice: report.needsPrice.length })
+    return report
   })
 
   /* 用量 */
@@ -740,6 +800,12 @@ function modelValues(input: Record<string, unknown>, creating: boolean): Partial
   const text = (key: string, max: number) => { if (input[key] !== undefined) out[key] = String(input[key]).trim().slice(0, max) }
   text('display_name', 80)
   text('upstream_model', 120)
+  text('usage_guide', 2000)
+  if (input.key_slot !== undefined) {
+    if (input.key_slot === null || input.key_slot === '') out.key_slot = null
+    else if (isKeySlot(input.key_slot)) out.key_slot = input.key_slot
+    else throw new HttpError(400, 'invalid_slot', 'Key 槽位只能是 steward / text / image / video，或留空按类型选择')
+  }
   if (input.kind !== undefined) {
     if (!['text', 'image', 'video'].includes(String(input.kind))) throw new HttpError(400, 'invalid_kind', '模型类型只能是 text / image / video')
     out.kind = input.kind
@@ -770,6 +836,7 @@ function modelValues(input: Record<string, unknown>, creating: boolean): Partial
       kind: 'text', enabled: true, context_window: 1_000_000, max_output_tokens: 32_768, sort_order: 0,
       price_input_per_m: 0, price_output_per_m: 0, price_per_image: 0, price_per_second: 0,
       cost_input_per_m: null, cost_output_per_m: null, cost_per_image: null, cost_per_second: null,
+      key_slot: null, usage_guide: '',
       ...out,
     } as never
   }

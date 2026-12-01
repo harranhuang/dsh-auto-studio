@@ -30,6 +30,12 @@ export interface ModelRow {
   cost_per_image: number | null
   cost_per_second: number | null
   sort_order: number
+  /** 使用哪个上游 Key 槽位；空表示按模型类型。 */
+  key_slot: string | null
+  /** 给管家看的用法说明（参数怎么传、适合做什么）；接口变化只改这里。 */
+  usage_guide: string
+  /** 价格由上游公开价目表自动同步（后台不应手改）。 */
+  price_synced: boolean
 }
 
 export interface TextUsage { inputTokens: number; outputTokens: number; cachedTokens: number }

@@ -4,7 +4,7 @@
  */
 import { assetPath, listAssets, readAssetFile, setAssetStatus } from './assets.js'
 import { storyboardToCsv } from './drama-csv.js'
-import { generateImage, shotAssets } from './drama-images.js'
+import { shotAssets } from './drama-images.js'
 import * as drama from './drama.js'
 import { runDramaSkill } from './drama-skills.js'
 import { getProject } from './projects.js'
@@ -84,11 +84,6 @@ export async function dramaRoute({ route, parts, url, projectId, readBody, appro
     case 'GET /projects/:/assets/:/file': {
       const { asset, buffer } = await readAssetFile({ projectId, id: parts[3] })
       return { status: 200, binary: { mime: asset.mime || 'image/png', buffer } }
-    }
-    case 'POST /projects/:/assets/generate': {
-      // 用户在工作台点按钮生成：与 Agent 工具走同一函数，同样需要确认才会对同一目标重复生成。
-      const body = await readBody()
-      return ok({ result: await generateImage({ projectId, kind: body.kind, target: body.target, confirmRegenerate: body.confirmRegenerate === true }) })
     }
     case 'PUT /projects/:/assets/:': {
       // 采纳、拒绝只在工作台提供（Agent 没有这个入口）。

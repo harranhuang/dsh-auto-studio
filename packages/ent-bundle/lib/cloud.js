@@ -193,6 +193,23 @@ export class CloudClient {
     }
   }
 
+  /** 网关模型目录（P4.5）：云端列出可用的文本与图像模型、价格和用法说明，管家据此选模型。 */
+  async gatewayModels() {
+    return this.request('GET', '/v1/client/gateway/models', undefined, await this.requireAccess())
+  }
+
+  /**
+   * 通用网关调用（P4.5）：管家选定模型后提交，云端按模型类型转发并计费。
+   * 返回 { kind: 'image', image, mime, model, chargedYuan } 或 { kind: 'text', text, model, chargedYuan }。
+   */
+  async runGateway({ model, prompt, system, context, size }) {
+    try {
+      return await this.runJob('/v1/client/gateway/jobs', { model, prompt, ...(system ? { system } : {}), ...(context ? { context } : {}), ...(size ? { size } : {}) }, { pollTimeoutMs: 120_000 })
+    } finally {
+      this.refreshBalance()
+    }
+  }
+
   /** 后台刷新余额：失败不影响调用结果，下一次心跳会再核对。 */
   refreshBalance() {
     void this.request('GET', '/v1/client/me', undefined, this.access).then(me => { if (me?.balance) this.set({ balance: me.balance }) }, () => {})

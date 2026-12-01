@@ -36,7 +36,7 @@ assert(GATEWAY_CONTRACT.managed.upstream === 'cloud', 'managed upstream must be 
 assert(!JSON.stringify({ CLOUD_CONTRACT, GATEWAY_CONTRACT }).includes('api.tokence.co'), 'client contract must not know the upstream address')
 assert(GATEWAY_CONTRACT.managed.userEditable === false, 'managed gateway must not be user editable')
 assert(GATEWAY_CONTRACT.customer.adminGrantRequired === true, 'customer gateway must require admin grant')
-assert(GATEWAY_CONTRACT.managed.textModel === 'gemini-3.8-flash' && CLOUD_CONTRACT.textModel === 'gemini-3.8-flash', 'text model drifted')
+assert(GATEWAY_CONTRACT.managed.textModel === 'deepseek-v4.1-flash-1017' && CLOUD_CONTRACT.textModel === 'deepseek-v4.1-flash-1017', 'steward model drifted')
 assert(Object.keys(SKILL_TIERS).join() === 'lite,standard,full', 'skill tiers must be lite/standard/full')
 for (const family of SKILL_FAMILIES) {
   assert(SKILL_CATEGORIES.some(category => category.id === family.category), `family ${family.id} has unknown category`)

@@ -18,6 +18,7 @@
 | [08-p2-implementation-log.zh.md](./08-p2-implementation-log.zh.md) | P2 云端 API、管理员后台、桌面端授权、部署与生产验收 | 跟踪当前实施进度 |
 | [09-p3-implementation-log.zh.md](./09-p3-implementation-log.zh.md) | P3 云端技能执行、AI 漫剧数据层与工作台、生产验收、三档位消耗对比、留到 P7 的异常 | 跟踪当前实施进度 |
 | [10-p4-implementation-log.zh.md](./10-p4-implementation-log.zh.md) | P4 云端文生图、资产库与右侧画廊、生产部署与真实验收、留到 P7 的问题；图生图尚未实现 | 跟踪当前实施进度 |
+| [11-p4.5-implementation-log.zh.md](./11-p4.5-implementation-log.zh.md) | P4.5 路线修正：管家调度上游网关、四个 Key 槽位、通用网关调用、只读核实结果与实施顺序 | 跟踪当前实施进度 |
 
 ## 三句话结论
 

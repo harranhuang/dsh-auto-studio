@@ -22,11 +22,14 @@ export function DevicesPage() {
 /* ------------------------------------------------------------------ 模型与价格 */
 
 const KIND_LABEL: Record<string, string> = { text: '文本', image: '图像', video: '视频' }
+/** 上游 Key 槽位：Key 绑定上游分组，所以按用途分开保存。 */
+const SLOT_LABEL: Array<[string, string]> = [['steward', '管家'], ['text', '文本'], ['image', '图像'], ['video', '视频']]
 
 export function ModelsPage() {
   const { message } = App.useApp()
   const { query } = useCustom<any>({ url: '/models', method: 'get' })
   const [editing, setEditing] = useState<any | null>(null)
+  const [syncing, setSyncing] = useState(false)
   const models = query.data?.data?.data ?? []
   const toggle = async (row: any, enabled: boolean) => {
     await api('PATCH', `/models/${row.id}`, { enabled })
@@ -37,6 +40,14 @@ export function ModelsPage() {
     <>
       <Space style={{ marginBottom: 16 }}>
         <Button type="primary" onClick={() => setEditing({ kind: 'text', enabled: false, context_window: 1000000, max_output_tokens: 32768, sort_order: 0 })}>新增模型</Button>
+        <Button loading={syncing} onClick={async () => {
+          setSyncing(true)
+          try {
+            const report = await api('POST', '/catalog/sync')
+            message.success(`已同步：发现 ${report.seen} 个模型，新增 ${report.added.length} 个（默认下架），自动改价 ${report.repriced.length} 个，待填价格 ${report.needsPrice.length} 个`)
+            void query.refetch()
+          } catch (error) { message.error((error as { message: string }).message) } finally { setSyncing(false) }
+        }}>同步上游模型目录</Button>
         <Typography.Text type="secondary">文本按每百万 Token 计价（缓存命中按普通输入计）；图像按张（P4 已启用，目前只有文生图）、视频按秒（P5 启用）。成本价选填，仅用于看毛利。</Typography.Text>
       </Space>
       <Table loading={query.isLoading} rowKey="id" dataSource={models} pagination={false} columns={[
@@ -44,6 +55,8 @@ export function ModelsPage() {
         { title: '显示名', dataIndex: 'display_name' },
         { title: '类型', dataIndex: 'kind', render: value => <Tag>{KIND_LABEL[value]}</Tag> },
         { title: '上游模型', dataIndex: 'upstream_model' },
+        { title: 'Key 槽位', dataIndex: 'key_slot', render: (value: string | null, row: any) => SLOT_LABEL.find(([slot]) => slot === (value ?? row.kind))?.[1] ?? '—' },
+        { title: '价格来源', dataIndex: 'price_synced', render: (value: boolean) => value ? <Tag color="blue">自动同步</Tag> : <Tag>手填</Tag> },
         {
           title: '售价', render: (_, row: any) => row.kind === 'text'
             ? <span>输入 {yuan(row.price_input_per_m_yuan)} / 输出 {yuan(row.price_output_per_m_yuan)} <Typography.Text type="secondary">每百万</Typography.Text></span>
@@ -72,6 +85,7 @@ function ModelModal({ model, onClose, onSaved }: { model: any | null; onClose: (
       onOk={async () => {
         const values = await form.validateFields()
         const payload: Record<string, unknown> = { ...values }
+        if (!creating && values.key_slot === undefined) payload.key_slot = ''
         for (const key of Object.keys(payload)) if (key.endsWith('_yuan')) payload[key] = payload[key] === null || payload[key] === undefined ? '' : String(payload[key])
         try {
           if (creating) await api('POST', '/models', payload)
@@ -99,13 +113,15 @@ function ModelModal({ model, onClose, onSaved }: { model: any | null; onClose: (
               <Col span={12}><Form.Item name="cost_output_per_m_yuan" label="成本：输出（选填）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
             </>}
             {kind === 'image' && <>
-              <Col span={12}><Form.Item name="price_per_image_yuan" label="售价（元 / 张）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col span={12}><Form.Item name="price_per_image_yuan" label={model?.price_synced ? '售价（元 / 张，上游自动同步，只读）' : '售价（元 / 张）'}><InputNumber min={0} precision={4} disabled={Boolean(model?.price_synced)} style={{ width: '100%' }} /></Form.Item></Col>
               <Col span={12}><Form.Item name="cost_per_image_yuan" label="成本（选填）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
             </>}
             {kind === 'video' && <>
               <Col span={12}><Form.Item name="price_per_second_yuan" label="售价（元 / 秒）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
               <Col span={12}><Form.Item name="cost_per_second_yuan" label="成本（选填）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
             </>}
+            <Col span={12}><Form.Item name="key_slot" label="Key 槽位（留空按类型）"><Select allowClear options={SLOT_LABEL.map(([value, label]) => ({ value, label }))} /></Form.Item></Col>
+            <Col span={24}><Form.Item name="usage_guide" label="给管家看的用法说明"><Input.TextArea rows={3} maxLength={2000} showCount placeholder="适合做什么、参数怎么传（例如图像尺寸 1024x1536）" /></Form.Item></Col>
             <Col span={12}><Form.Item name="sort_order" label="排序（小的在前）"><InputNumber style={{ width: '100%' }} /></Form.Item></Col>
             <Col span={12}><Form.Item name="enabled" label="上架" valuePropName="checked"><Switch /></Form.Item></Col>
           </Row>
@@ -132,23 +148,28 @@ export function UpstreamPage() {
             <>
               <Descriptions bordered size="small" column={1} style={{ marginBottom: 16 }}>
                 <Descriptions.Item label="接口地址">{data.baseUrl}</Descriptions.Item>
-                <Descriptions.Item label="API Key">{data.apiKeyConfigured ? <Tag color="green">已设置 {data.apiKeyMasked}</Tag> : <Tag color="red">未设置</Tag>}</Descriptions.Item>
+                {SLOT_LABEL.map(([slot, label]) => (
+                  <Descriptions.Item key={slot} label={`${label} Key`}>{data.slots?.[slot]?.configured ? <Tag color="green">已设置 {data.slots[slot].masked}</Tag> : <Tag color="red">未设置</Tag>}</Descriptions.Item>
+                ))}
+                {data.apiKeyMasked && <Descriptions.Item label="旧的通用 Key（兜底）"><Tag>{data.apiKeyMasked}</Tag></Descriptions.Item>}
               </Descriptions>
               <Alert type="info" showIcon style={{ marginBottom: 16 }} message="Key 只写不读" description="Key 加密保存在服务器数据库，任何页面和接口都不会返回明文；这里只显示末 4 位。留空表示不修改。" />
               <Form form={form} layout="vertical" initialValues={{ baseUrl: data.baseUrl }} onFinish={async (values) => {
-                const payload: Record<string, string> = {}
+                const payload: Record<string, any> = {}
                 if (values.baseUrl && values.baseUrl !== data.baseUrl) payload.baseUrl = values.baseUrl
-                if (values.apiKey) payload.apiKey = values.apiKey
+                const slotKeys: Record<string, string> = {}
+                for (const [slot] of SLOT_LABEL) if (values[`slot_${slot}`]) slotKeys[slot] = values[`slot_${slot}`]
+                if (Object.keys(slotKeys).length) payload.slotKeys = slotKeys
                 if (!Object.keys(payload).length) return message.info('没有改动')
                 try {
                   await api('PATCH', '/upstream', payload)
                   message.success('已保存')
-                  form.setFieldValue('apiKey', '')
+                  form.setFieldsValue(Object.fromEntries(SLOT_LABEL.map(([slot]) => [`slot_${slot}`, ''])))
                   void query.refetch()
                 } catch (error) { message.error((error as { message: string }).message) }
               }}>
                 <Form.Item name="baseUrl" label="接口地址（OpenAI 兼容，含 /v1）" rules={[{ required: true, type: 'url' }]}><Input /></Form.Item>
-                <Form.Item name="apiKey" label="新的 API Key"><Input.Password autoComplete="new-password" placeholder="留空则不修改" /></Form.Item>
+                {SLOT_LABEL.map(([slot, label]) => <Form.Item key={slot} name={`slot_${slot}`} label={`新的${label} Key`}><Input.Password autoComplete="new-password" placeholder="留空则不修改" /></Form.Item>)}
                 <Space>
                   <Button type="primary" htmlType="submit">保存</Button>
                   <Button loading={testing} onClick={async () => {

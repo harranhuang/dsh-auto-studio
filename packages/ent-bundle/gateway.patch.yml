@@ -19,8 +19,8 @@
           mode: normal
           maxRetries: 2
         models:
-          - id: gemini-3.8-flash
-            name: 橙果写作模型
+          - id: deepseek-v4.1-flash-1017
+            name: 橙果管家模型
             contextWindow: 1000000
             maxTokens: 32768
             reasoningEfforts: false
@@ -29,4 +29,4 @@
   name: '@deepseek-ai/dsh-agent-default-model'
   config:
     provider: chengguo
-    model: gemini-3.8-flash
+    model: deepseek-v4.1-flash-1017

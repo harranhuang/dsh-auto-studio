@@ -57,7 +57,7 @@ ok('json')
   const gateway = readFileSync(path.join(bundle, 'gateway.patch.yml'), 'utf8')
   if (!/baseURL: https:\/\/api\.orange\.tokence\.cn\/v1\/llm/.test(gateway)) fail('managed route must point at the Chengguo cloud proxy')
   if (!/apiKeyEnv: CHENGGUO_ACCESS_TOKEN/.test(gateway)) fail('managed route must use the per-user access token reference')
-  if (!/provider: chengguo\r?\n\s+model: gemini-3\.8-flash/.test(gateway)) fail('default model must be chengguo/gemini-3.8-flash')
+  if (!/provider: chengguo\r?\n\s+model: deepseek-v4\.1-flash-1017/.test(gateway)) fail('default model must be chengguo/deepseek-v4.1-flash-1017 (the steward)')
   // 发行包里不得出现开发直连：任何指向 Tokence 上游的地址或 TOKENCE_API_KEY 引用都不允许。
   const shipped = ['gateway.patch.yml', 'cordis.patch.yml', 'presets/ent.patch.yml', 'index.js', 'preset.js', 'client.js', 'product.js', 'lib/cloud.js', 'lib/cloud-state.js']
   for (const file of shipped) {

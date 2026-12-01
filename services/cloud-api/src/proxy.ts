@@ -10,6 +10,16 @@ import { Billing, type ModelRow, type TextUsage, textCharge } from './billing.ts
 import { HttpError } from './errors.ts'
 import { SecretBox, maskSecret } from './security.ts'
 
+/** 上游 Key 槽位（P4.5）：Key 绑定上游分组，所以按用途分开保存。 */
+export const KEY_SLOTS = ['steward', 'text', 'image', 'video'] as const
+export type KeySlot = (typeof KEY_SLOTS)[number]
+export const isKeySlot = (value: unknown): value is KeySlot => (KEY_SLOTS as readonly unknown[]).includes(value)
+
+/** 模型用哪个槽位：模型自己指定的优先，否则按模型类型。 */
+export function slotFor(model: Pick<ModelRow, 'kind' | 'key_slot'>): KeySlot {
+  return isKeySlot(model.key_slot) ? model.key_slot : model.kind
+}
+
 export interface UpstreamSettings { baseUrl: string; apiKey: string | undefined }
 
 const DEFAULT_UPSTREAM = 'https://api.tokence.co/v1'
@@ -21,20 +31,38 @@ export class Upstream {
   private readonly db: Database
   constructor(db: Database, secretKey: string) { this.db = db; this.box = new SecretBox(secretKey, 'upstream-key') }
 
-  async settings(): Promise<UpstreamSettings> {
-    const rows = (await this.db.query<{ key: string; value: string }>(`SELECT key, value FROM settings WHERE key IN ('upstream.base_url', 'upstream.api_key')`)).rows
-    const map = new Map(rows.map(row => [row.key, row.value]))
-    const sealed = map.get('upstream.api_key')
+  private async load(): Promise<Map<string, string>> {
+    const rows = (await this.db.query<{ key: string; value: string }>(`SELECT key, value FROM settings WHERE key LIKE 'upstream.%'`)).rows
+    return new Map(rows.map(row => [row.key, row.value]))
+  }
+
+  /** 取某个槽位的上游地址与 Key；槽位没设置时退回旧的单 Key（P4 及以前的部署）。不传槽位只取旧 Key。 */
+  async settings(slot?: KeySlot): Promise<UpstreamSettings> {
+    const map = await this.load()
+    const sealed = (slot ? map.get(`upstream.api_key.${slot}`) : undefined) ?? map.get('upstream.api_key')
     return { baseUrl: map.get('upstream.base_url') ?? DEFAULT_UPSTREAM, apiKey: sealed ? this.box.open(sealed) : undefined }
   }
 
   /** 后台展示：只给地址与掩码，永不返回明文 Key。 */
-  async describe(): Promise<{ baseUrl: string; apiKeyConfigured: boolean; apiKeyMasked: string | null }> {
-    const current = await this.settings()
-    return { baseUrl: current.baseUrl, apiKeyConfigured: Boolean(current.apiKey), apiKeyMasked: current.apiKey ? maskSecret(current.apiKey) : null }
+  async describe(): Promise<{
+    baseUrl: string
+    apiKeyConfigured: boolean
+    apiKeyMasked: string | null
+    slots: Record<KeySlot, { configured: boolean; masked: string | null }>
+  }> {
+    const map = await this.load()
+    const legacy = map.get('upstream.api_key') ? this.box.open(map.get('upstream.api_key')!) : undefined
+    const slots = {} as Record<KeySlot, { configured: boolean; masked: string | null }>
+    for (const slot of KEY_SLOTS) {
+      const sealed = map.get(`upstream.api_key.${slot}`)
+      const key = sealed ? this.box.open(sealed) : undefined
+      slots[slot] = { configured: Boolean(key), masked: key ? maskSecret(key) : null }
+    }
+    const anyConfigured = Boolean(legacy) || KEY_SLOTS.some(slot => slots[slot].configured)
+    return { baseUrl: map.get('upstream.base_url') ?? DEFAULT_UPSTREAM, apiKeyConfigured: anyConfigured, apiKeyMasked: legacy ? maskSecret(legacy) : null, slots }
   }
 
-  async update(input: { baseUrl?: string; apiKey?: string }): Promise<void> {
+  async update(input: { baseUrl?: string; apiKey?: string; slotKeys?: Partial<Record<string, string>> }): Promise<void> {
     if (input.baseUrl !== undefined) {
       let url: URL
       try { url = new URL(String(input.baseUrl).trim()) } catch { throw new HttpError(400, 'invalid_url', '上游地址格式不正确') }
@@ -45,6 +73,13 @@ export class Upstream {
       const key = String(input.apiKey).trim()
       if (key.length < 8) throw new HttpError(400, 'invalid_key', 'Key 太短')
       await this.put('upstream.api_key', this.box.seal(key))
+    }
+    for (const [slot, raw] of Object.entries(input.slotKeys ?? {})) {
+      if (!isKeySlot(slot)) throw new HttpError(400, 'invalid_slot', `未知的 Key 槽位：${slot}`)
+      if (raw === undefined || raw === '') continue
+      const key = String(raw).trim()
+      if (key.length < 8) throw new HttpError(400, 'invalid_key', 'Key 太短')
+      await this.put(`upstream.api_key.${slot}`, this.box.seal(key))
     }
   }
 

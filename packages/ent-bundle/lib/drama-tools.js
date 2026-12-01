@@ -8,7 +8,7 @@ import {
   previewStoryboardCsv, readArtifact, readShot, saveArtifact, saveCast, setStage, updateShot,
 } from './drama.js'
 import { listAssets, assetPath, ASSET_KINDS } from './assets.js'
-import { generateImage, shotAssets } from './drama-images.js'
+import { shotAssets } from './drama-images.js'
 import { createDramaProject } from './drama-project.js'
 import { SKILL_STAGES, runDramaSkill } from './drama-skills.js'
 
@@ -191,21 +191,6 @@ export const DRAMA_TOOL_DEFS = [
       required: ['stage'],
     },
     async execute(args) { return runDramaSkill({ projectId: await resolveProjectId(args.projectId), stage: args.stage, instruction: args.instruction, shots: args.shots, includeSource: args.includeSource === true, confirmReplace: args.confirmReplace === true }) },
-  },
-  {
-    name: 'ent_drama_image_generate',
-    description: 'Generate ONE image with the cloud text-to-image model and save it into the project asset library, linked to the target. kind=character (target = character id such as C01, from stage D2), scene (target = scene id such as E001-S01, from D2), keyframe (target = shot id; the shot must already have an image prompt, from D3), cover (no target, from D3). The prompt is built by the system from the storyboard; you only choose the target. Billed per image from the account balance (about 0.015 yuan). If the target already has an image the call is refused: pass confirmRegenerate=true only when the user asked for a new version. Existing character and scene images are linked and shown only; they are NOT sent to the model as references (image-to-image is not implemented). Never loop over many targets without the user asking for them.',
-    parameters: {
-      type: 'object',
-      properties: {
-        projectId: PROJECT_ID,
-        kind: { type: 'string', enum: ASSET_KINDS },
-        target: { type: 'string', description: 'Character id, scene id or shot id, depending on kind. Omit for cover.' },
-        confirmRegenerate: { type: 'boolean', description: 'Must be true to generate again for a target that already has an image; only when the user asked for a new version.' },
-      },
-      required: ['kind'],
-    },
-    async execute(args) { return generateImage({ projectId: await resolveProjectId(args.projectId), kind: args.kind, target: args.target, confirmRegenerate: args.confirmRegenerate === true }) },
   },
   {
     name: 'ent_drama_assets_list',

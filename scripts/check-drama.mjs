@@ -263,13 +263,26 @@ try {
   }
   ok('thin shells: 6 cloud skills ship a single small SKILL.md, no references, scripts or examples')
 
-  // 9) 图像资产库（P4）：模拟云端文生图，验证命名落盘、关联、筛选、重复生成保护、失败记录，且不动分镜和门禁
+  // 9) 图像资产库与网关工具（P4.5）：模拟云端网关，验证管家选模型后的命名落盘、关联、筛选、重复生成保护、失败记录，且不动分镜和门禁
   const assets = await lib('assets.js')
   const images = await lib('drama-images.js')
+  const gateway = await lib('gateway.js')
   const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4])
   const drawn = []
+  const sent = []
   let failNext = false
-  setCloudClient({ snapshot: () => ({ locked: false }), runImage: async args => { drawn.push(args.prompt); if (failNext) { failNext = false; throw new Error('云端失败') } return { image: PNG.toString('base64'), mime: 'image/png', model: 'mock', chargedYuan: '0.015' } } })
+  const catalog = [{ id: 'img-model', kind: 'image', name: '绘图' }, { id: 'text-model', kind: 'text', name: '写作' }]
+  setCloudClient({
+    snapshot: () => ({ locked: false }),
+    gatewayModels: async () => ({ models: catalog }),
+    runGateway: async args => {
+      sent.push(args)
+      if (failNext) { failNext = false; throw new Error('云端失败') }
+      if (args.model === 'img-model') { drawn.push(args.prompt); return { kind: 'image', image: PNG.toString('base64'), mime: 'image/png', model: 'img-model', chargedYuan: '0.015' } }
+      return { kind: 'text', text: '这是生成的文字', model: 'text-model', chargedYuan: '0.0002' }
+    },
+  })
+  const draw = args => gateway.gatewayRun({ projectId: pid, model: 'img-model', ...args })
   const cur = await drama.readStoryboard(pid)
   await drama.saveCast({ projectId: pid, characters: cur.characters.map(item => ({ ...item, description: `${item.name}的设定` })), scenes: cur.scenes.map(item => ({ ...item, location: '老屋', summary: '一场戏' })) })
   await approve('G2')
@@ -278,33 +291,37 @@ try {
   const sbBefore = await readFile(sbFile, 'utf8')
   const gatesBefore = JSON.stringify((await drama.readState(pid)).gates)
   const shot9 = (await drama.readStoryboard(pid)).shots[4]
-  const person = await images.generateImage({ projectId: pid, kind: 'character', target: 'C01' })
+  const person = await draw({ prompt: '角色设定图：我的设定，竖屏构图', assetKind: 'character', target: 'C01' })
   assert.equal(person.name, 'C01-我-001')
   assert.ok(person.file.endsWith('C01-我-001.png'))
   assert.ok((await readFile(person.file)).equals(PNG), 'the image bytes must land on disk')
   assert.equal(person.chargedYuan, '0.015')
-  assert.ok(drawn[0].includes('我的设定'), 'the character prompt is built from the storyboard')
-  const place = await images.generateImage({ projectId: pid, kind: 'scene', target: 'E001-S01' })
+  assert.ok(!('image' in person), 'the image content must not come back to the steward')
+  assert.ok(drawn[0].includes('我的设定'), 'the prompt is the one the steward wrote')
+  assert.equal(sent[0].size, '1024x1536', 'portrait 2:3 is the default size')
+  const place = await draw({ prompt: '场景参考图：考场', assetKind: 'scene', target: 'E001-S01' })
   assert.equal(place.name, 'E001-S01-考场-001')
-  const frame = await images.generateImage({ projectId: pid, kind: 'keyframe', target: shot9.id })
+  const frame = await draw({ prompt: `图-${shot9.id}`, assetKind: 'keyframe', target: shot9.id })
   assert.equal(frame.name, `${shot9.id}-关键帧-001`)
-  assert.ok(drawn.at(-1).includes(`图-${shot9.id}`) && drawn.at(-1).includes('避免出现：低清'), 'keyframe prompt = image prompt + negative prompt')
   assert.deepEqual(frame.links, { character: null, scene: shot9.scene_id, shot: shot9.id })
-  const cover = await images.generateImage({ projectId: pid, kind: 'cover' })
+  const cover = await draw({ prompt: '漫剧封面海报：《云端技能样板》', assetKind: 'cover' })
   assert.equal(cover.name, '封面-001')
-  assert.ok(drawn.at(-1).includes('《云端技能样板》'))
   const callsBefore = drawn.length
-  await rejects(() => images.generateImage({ projectId: pid, kind: 'character', target: 'C01' }), /already has an image/, 'no silent regenerate')
+  await rejects(() => draw({ prompt: '再来一张', assetKind: 'character', target: 'C01' }), /already has an image/, 'no silent regenerate')
   assert.equal(drawn.length, callsBefore, 'a refused regenerate must not reach the cloud')
-  const again = await images.generateImage({ projectId: pid, kind: 'character', target: 'C01', confirmRegenerate: true })
+  await rejects(() => draw({ model: 'nope', prompt: '图', assetKind: 'cover', confirmRegenerate: true }), /not available/, 'a model outside the catalog is refused')
+  await rejects(() => draw({ prompt: '   ', assetKind: 'cover', confirmRegenerate: true }), /must not be empty/, 'empty prompt')
+  await rejects(() => draw({ prompt: '图', assetKind: 'bogus' }), /assetKind must be one of/, 'unknown asset kind')
+  assert.equal(drawn.length, callsBefore, 'refused calls must not reach the cloud')
+  const again = await draw({ prompt: '再来一张', assetKind: 'character', target: 'C01', confirmRegenerate: true })
   assert.equal(again.name, 'C01-我-002')
   assert.deepEqual(again.replaced, ['C01-我-001'])
   failNext = true
-  await rejects(() => images.generateImage({ projectId: pid, kind: 'character', target: 'C02' }), /云端失败/, 'cloud failure surfaces')
+  await rejects(() => draw({ prompt: '奶奶的设定图', assetKind: 'character', target: 'C02' }), /云端失败/, 'cloud failure surfaces')
   const failed = await assets.listAssets({ projectId: pid, status: 'failed' })
   assert.equal(failed.length, 1)
   assert.ok(failed[0].error.includes('云端失败') && failed[0].file === null)
-  const retried = await images.generateImage({ projectId: pid, kind: 'character', target: 'C02' })
+  const retried = await draw({ prompt: '奶奶的设定图', assetKind: 'character', target: 'C02' })
   assert.equal(retried.name, 'C02-奶奶-002', 'a failed record does not block a retry')
   assert.equal(await readFile(sbFile, 'utf8'), sbBefore, 'generating images must not touch storyboard.json')
   assert.equal(JSON.stringify((await drama.readState(pid)).gates), gatesBefore, 'generating images must not revoke any gate')
@@ -323,14 +340,29 @@ try {
   const got = await assets.readAssetFile({ projectId: pid, id: person.asset })
   assert.ok(got.buffer.equals(PNG))
   const empty = await createDramaProject({ title: '空项目' })
-  await rejects(() => images.generateImage({ projectId: empty.project.id, kind: 'character', target: 'C01' }), /from stage D2/, 'character images need D2')
-  await rejects(() => images.generateImage({ projectId: pid, kind: 'character', target: 'C99' }), /not found/, 'unknown character')
-  const imageTools = ['ent_drama_image_generate', 'ent_drama_assets_list', 'ent_drama_shot_assets']
-  for (const required of imageTools) assert.ok(DRAMA_TOOL_DEFS.some(tool => tool.name === required), `${required} missing`)
-  assert.ok(!DRAMA_TOOL_DEFS.some(tool => /adopt|reject|delete_asset|asset_delete/.test(tool.name)), 'adopting or rejecting images is for the user only')
+  await rejects(() => gateway.gatewayRun({ projectId: empty.project.id, model: 'img-model', prompt: '图', assetKind: 'character', target: 'C01' }), /from stage D2/, 'character images need D2')
+  await rejects(() => draw({ prompt: '图', assetKind: 'character', target: 'C99' }), /not found/, 'unknown character')
+  for (const required of ['ent_drama_assets_list', 'ent_drama_shot_assets']) assert.ok(DRAMA_TOOL_DEFS.some(tool => tool.name === required), `${required} missing`)
+  assert.ok(!DRAMA_TOOL_DEFS.some(tool => tool.name === 'ent_drama_image_generate'), 'the old fixed image tool is retired')
+  assert.deepEqual(gateway.GATEWAY_TOOL_DEFS.map(tool => tool.name), ['ent_gateway_models', 'ent_gateway_run'])
+  assert.ok(![...DRAMA_TOOL_DEFS, ...gateway.GATEWAY_TOOL_DEFS].some(tool => /adopt|reject|delete_asset|asset_delete/.test(tool.name)), 'adopting or rejecting images is for the user only')
+  const listed = await gateway.GATEWAY_TOOL_DEFS[0].execute({ kind: 'image' })
+  assert.deepEqual(listed.models.map(model => model.id), ['img-model'], 'the catalog tool can filter by kind')
+
+  // 文本：参考内容由工具按名字读取并交给云端，结果直接落盘，管家只拿到路径、字数和短预览
+  const textRun = await gateway.gatewayRun({ projectId: pid, model: 'text-model', prompt: '把故事方案润色一下', system: '你是编剧', context: ['story'], fileName: '润色' })
+  assert.equal(textRun.savedAs, 'file')
+  assert.equal(textRun.chars, '这是生成的文字'.length)
+  assert.equal(await readFile(textRun.file, 'utf8'), '这是生成的文字', 'the text lands on disk as a plain file')
+  assert.ok(!('text' in textRun) && textRun.preview.includes('这是生成的文字'), 'only a short preview comes back')
+  assert.ok(sent.at(-1).context.includes('已填'), 'the named artifact is sent as reference')
+  assert.equal(sent.at(-1).system, '你是编剧')
+  await rejects(() => gateway.gatewayRun({ projectId: pid, model: 'text-model', prompt: '写', context: ['bogus'] }), /not an artifact/, 'unknown context name')
+  await rejects(() => gateway.gatewayRun({ projectId: pid, model: 'text-model', prompt: '写', candidateScene: 1 }), /novel project/, 'candidates are for novel projects')
+
   setCloudClient(undefined)
-  await rejects(() => images.generateImage({ projectId: pid, kind: 'character', target: 'C01', confirmRegenerate: true }), /cloud client is not available/, 'needs the cloud client')
-  ok('image assets: naming and disk, links and filters, duplicate guard, failure records, storyboard and gates untouched, user-only adopt/reject')
+  await rejects(() => draw({ prompt: '图', assetKind: 'character', target: 'C01', confirmRegenerate: true }), /cloud client is not available/, 'needs the cloud client')
+  ok('gateway tools: steward-chosen model, naming and disk, links and filters, duplicate guard, failure records, text saved as file, storyboard and gates untouched, user-only adopt/reject')
 
   console.log('drama checks passed')
 } finally {

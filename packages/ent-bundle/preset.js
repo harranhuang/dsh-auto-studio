@@ -27,6 +27,7 @@ import { analyzeText, checkNovel } from './lib/novel-checks.js'
 import { exportNovelDelivery } from './lib/novel-export.js'
 import { createNovelProject, saveNovelReview } from './lib/novel-project.js'
 import { DRAMA_TOOL_DEFS } from './lib/drama-tools.js'
+import { GATEWAY_TOOL_DEFS } from './lib/gateway.js'
 import { registerOfficialSkills } from './lib/skills.js'
 
 export const name = 'ent-tools'
@@ -239,8 +240,8 @@ function guarded(definition) {
 
 export function apply(ctx) {
   registerOfficialSkills(ctx)
-  for (const definition of [...TOOL_DEFS, ...DRAMA_TOOL_DEFS]) {
+  for (const definition of [...TOOL_DEFS, ...DRAMA_TOOL_DEFS, ...GATEWAY_TOOL_DEFS]) {
     ctx.effect(() => ctx.tools.register({ ...guarded(definition), output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] P4 preset ready: ${TOOL_DEFS.length} novel tools + ${DRAMA_TOOL_DEFS.length} drama tools + official skills`)
+  ctx.logger?.info?.(`[ent-bundle] P4.5 preset ready: ${TOOL_DEFS.length} novel tools + ${DRAMA_TOOL_DEFS.length} drama tools + ${GATEWAY_TOOL_DEFS.length} gateway tools + official skills`)
 }

@@ -791,14 +791,18 @@ window.__ModuleLoader__.load({
       const items = all.filter(related).filter(item => !kind || item.kind === kind)
       const shown = all.find(item => item.id === previewId) ?? null
       const targets = [...(shot ? [...shot.characters.map(id => ['character', id, `人物 ${id}`]), ['scene', shot.scene_id, `场景 ${shot.scene_id.slice(-3)}`], ['keyframe', shot.id, '本镜关键帧']] : []), ['cover', undefined, '封面']]
-      const generate = (kindName, target) => action.run(async () => {
-        const body = { kind: kindName, target }
-        try { return await api(`/projects/${projectId}/assets/generate`, { method: 'POST', body }) } catch (error) {
-          if (!/already has an image/.test(errText(error))) throw error
-          if (!window.confirm('这个目标已经有图片，再生成一张会再收费 0.015 元左右。继续吗？')) return null
-          return api(`/projects/${projectId}/assets/generate`, { method: 'POST', body: { ...body, confirmRegenerate: true } })
-        }
-      }, result => (result?.result ? `已生成 ${result.result.name}，扣费 ${result.result.chargedYuan} 元` : '已取消，没有扣费'))
+      // P4.5：不再由工作台代码拼提示词、直接调云端。按钮把一句指令复制到剪贴板，用户粘贴到对话框发送，由管家选模型、写提示词并生成。
+      const askText = (kindName, target) => ({
+        character: `请为人物 ${target} 生成一张人物参考图。`,
+        scene: `请为场景 ${target} 生成一张场景参考图。`,
+        keyframe: `请为镜头 ${target} 生成关键帧图片。`,
+        cover: '请为当前项目生成一张封面图。',
+      })[kindName]
+      const askSteward = (kindName, target) => action.run(async () => {
+        const text = askText(kindName, target)
+        await navigator.clipboard.writeText(text)
+        return text
+      }, text => `已复制指令「${text}」，请粘贴到对话框发送。管家会选模型并生成，按所选模型计费`)
       const setStatus = next => review.run(() => api(`/projects/${projectId}/assets/${shown.id}`, { method: 'PUT', body: { status: next } }), '已更新')
       const chip = ([id, label]) => h('button', { key: id, onClick: () => setKind(id), style: { fontSize: 10.5, padding: '2px 8px', borderRadius: 99, border: '1px solid ' + (kind === id ? C.accent : C.border), background: kind === id ? C.accentSoft : 'transparent', color: C.text, cursor: 'pointer' } }, label)
       const thumb = item => h('button', { key: item.id, onClick: () => setPreviewId(item.id), title: item.name, style: { position: 'relative', padding: 0, border: '1px solid ' + C.border, borderRadius: 7, overflow: 'hidden', background: C.code, aspectRatio: '9 / 16', cursor: 'pointer', opacity: item.status === 'rejected' ? 0.45 : 1 } },
@@ -820,9 +824,9 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '图片画廊'), h(Pill, { tone: 'accent' }, shot ? shot.id.split('-').pop() : '全部')),
         h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 8 } }, GALLERY_KINDS.map(chip)),
         items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 6 } }, items.map(thumb))
-          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shot ? `${shot.id} 还没有关联的图片。可以在下面生成本镜关键帧，或先为人物和场景生成参考图。` : '还没有图片。分镜完成后，可以在这里为人物、场景、镜头和封面生成。'),
-        h('div', { style: { fontSize: 11, color: C.muted, margin: '10px 0 5px' } }, '生成一张（约 0.015 元，扣账户余额）'),
-        h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, targets.map(([kindName, target, label]) => h(Button, { key: kindName + (target ?? ''), disabled: action.busy, onClick: () => generate(kindName, target) }, action.busy ? '处理中…' : label))),
+          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shot ? `${shot.id} 还没有关联的图片。可以在下面让管家生成本镜关键帧，或先为人物和场景生成参考图。` : '还没有图片。分镜完成后，可以在这里为人物、场景、镜头和封面生成。'),
+        h('div', { style: { fontSize: 11, color: C.muted, margin: '10px 0 5px' } }, '让管家生成（点击复制指令，粘贴到对话框发送；按所选模型扣账户余额）'),
+        h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, targets.map(([kindName, target, label]) => h(Button, { key: kindName + (target ?? ''), disabled: action.busy, onClick: () => askSteward(kindName, target) }, action.busy ? '处理中…' : label))),
         !shown && action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null,
         overlay)
     }
@@ -1070,7 +1074,7 @@ window.__ModuleLoader__.load({
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
           (status?.storyboard
-            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片只做文生图（约 0.015 元/张），结果进资产库；图生图尚未实现']
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片由管家选模型生成（按所选模型计费），结果进资产库；图生图尚未实现']
             : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
           ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },

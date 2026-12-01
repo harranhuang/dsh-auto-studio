@@ -1,6 +1,6 @@
-# 「橙果AI」Agent 预设（P1）
+# 「橙果AI」Agent 预设（P1 起；P4.5 起管家兼管漫剧与网关调用）
 #
-# 只挂小说生产需要的能力：人设、只读文件工具、官方技能、提问、待办、上下文压缩与橙果业务工具。
+# 只挂必要的能力：人设、只读文件工具、官方技能、提问、待办、上下文压缩与橙果业务工具（小说、漫剧、网关）。
 # 不挂通用 write/edit/shell：所有落盘必须经过 ent_* 业务工具，正式稿只能由用户采纳写入。
 - insert:
     - id: preset-ent-studio
@@ -8,7 +8,7 @@
       config:
         id: ent-studio
         name: 橙果AI
-        description: 文娱创作 Agent。当前开放小说生产线；AI 漫剧在小说验收后开放。
+        description: 文娱创作管家。开放小说生产线与 AI 漫剧（剧本、分镜、提示词、图像），并按需调用云端网关里的模型。
         order: 7
         plugins:
           - id: persona
@@ -29,7 +29,19 @@
                 the workbench.
                 Gates are approved by the user in the workbench, never by you. When a stage needs a gate, summarise what
                 to review and stop.
-                AI-drama, image, video and TTS production are not available in this product stage.
+                You are also the steward of this workbench for AI-drama projects: for a drama project use the ent_drama_*
+                tools (call ent_drama_status first); the official cloud skills write the story plan, script, storyboard and
+                prompts through ent_drama_skill_run, and the stage gates are approved by the user, never by you.
+                For any other generation work, use the cloud gateway. Call ent_gateway_models first and choose a model from
+                that list by its kind and usage guide; never invent a model id. Then call ent_gateway_run once per result.
+                Images: write the full image prompt yourself from the storyboard, set assetKind and target so the image is
+                saved and linked in the asset library, and use confirmRegenerate only when the user asked for a new version.
+                Text: name project artifacts in context instead of pasting them; the result is saved as a file, or as a
+                pending scene candidate for the user to review when you give candidateScene.
+                Every gateway call is billed from the user's balance. Make only the calls the user asked for, never loop
+                over many targets on your own, and tell the user the cost each call returned. Failed calls are refunded.
+                Images and long texts are saved by the tool; you only receive the path, size, cost and a short preview.
+                Image-to-image is not implemented, and video production is not available in this product stage.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

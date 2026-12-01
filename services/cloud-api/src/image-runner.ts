@@ -7,9 +7,9 @@
  * - 提示词只出现在发给上游的请求体里，不入库、不进日志、不出现在响应里。
  * - /images/edits（图生图）本阶段没有实现。
  */
-import { type Billing, microToYuan } from './billing.ts'
+import { type Billing, type ModelRow, microToYuan } from './billing.ts'
 import { HttpError } from './errors.ts'
-import type { Upstream } from './proxy.ts'
+import { type Upstream, slotFor } from './proxy.ts'
 
 /** 提示词上限（字符）。 */
 export const MAX_IMAGE_PROMPT_CHARS = 4000
@@ -26,7 +26,8 @@ export interface ImageDeps {
   warn?: (message: string) => void
 }
 
-export interface ImageInput { prompt: string; size?: string; appVersion?: string; purpose?: string }
+/** model 不传时用第一个上架的图像模型（P4 的行为）；通用网关调用会传入管家选定的模型。 */
+export interface ImageInput { prompt: string; size?: string; appVersion?: string; purpose?: string; model?: ModelRow }
 export interface ImageResult { image: string; mime: string; model: string; chargedYuan: string }
 
 export const isImageSize = (value: string): boolean => SIZE_RE.test(value)
@@ -60,9 +61,9 @@ async function download(fetcher: typeof fetch, url: string): Promise<{ image: st
 interface ImagesJson { data?: Array<{ b64_json?: unknown; url?: unknown }> }
 
 export async function runImage(deps: ImageDeps, who: { accountId: string; deviceId?: string }, input: ImageInput): Promise<ImageResult> {
-  const model = (await deps.billing.listModels({ enabledOnly: true, kind: 'image' }))[0]
+  const model = input.model ?? (await deps.billing.listModels({ enabledOnly: true, kind: 'image' }))[0]
   if (!model) throw new HttpError(503, 'model_unavailable', '图像服务暂未开放，请稍后再试')
-  const settings = await deps.upstream.settings()
+  const settings = await deps.upstream.settings(slotFor(model))
   if (!settings.apiKey) throw new HttpError(503, 'upstream_unconfigured', '服务暂未就绪，请稍后再试')
 
   const usageId = await deps.billing.hold({

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 
 import { type Billing, type TextUsage, microToYuan } from './billing.ts'
 import { HttpError } from './errors.ts'
-import { type Upstream, estimateHold, readUsage } from './proxy.ts'
+import { type Upstream, estimateHold, readUsage, slotFor } from './proxy.ts'
 
 export const SKILL_STAGES = ['story', 'script', 'storyboard', 'prompts'] as const
 export type SkillStage = (typeof SKILL_STAGES)[number]
@@ -20,28 +20,36 @@ export const isSkillStage = (value: string): value is SkillStage => (SKILL_STAGE
 export const MAX_INPUT_CHARS = 200_000
 const SKILL_TIMEOUT_MS = 280_000
 
-const STAGE_LABEL: Record<SkillStage, string> = { story: '故事方案', script: '剧本', storyboard: '分镜', prompts: '提示词' }
+/**
+ * 各阶段的名字、输出契约和系统提示前言放在数据文件 skill-stages.json（P4.5 起）：
+ * 由云端持有，客户端只传任务与上下文；调整格式只改这个 JSON，不改代码，也不需要发版。
+ */
+interface StageTexts { preamble: string; stages: Record<SkillStage, { label: string; contract: string }> }
 
-/** 各阶段的输出契约由云端持有：客户端只传任务与上下文，调整格式不需要发版。 */
-const STAGE_CONTRACT: Record<SkillStage, string> = {
-  story: '按用户给出的「故事方案」模板，原样保留全部「## 」标题和「- **字段**：」行，只把「待填写」替换为具体内容。只输出完整的 Markdown 文件内容。',
-  script: '按用户给出的「剧本」模板，保留全部「## 」标题和「- **字段**：」行，把「待填写」替换为剧本正文（场次用「场次 E001-S01」小标题，对白逐句写出）。只输出完整的 Markdown 文件内容。',
-  storyboard: '只输出一个 JSON 对象，不要 Markdown 围栏和任何说明：{"characters":[{"id":"C01","name":"","description":""}],"scenes":[{"id":"E001-S01","order":1,"title":"","location":"","summary":""}],"shots":[{"scene_id":"E001-S01","duration_seconds":5,"framing":"","camera":"","action":"","dialogue":"","characters":["C01"]}]}。场次 id 形如 E001-S01；镜头按剧情顺序排列，对白必须逐字取自剧本；单镜 1–15 秒，全集不超过 120 秒；不要写镜号，镜号由系统生成。',
-  prompts: '只输出一个 JSON 对象，不要 Markdown 围栏和任何说明：{"shots":[{"id":"镜号","image_prompt":"","negative_prompt":"","video_prompt":""}]}。id 必须取自用户给出的镜头，逐镜一条；video_prompt 按本技能的视频提示词写法；image_prompt 是同一镜的关键帧静态画面；negative_prompt 写画面中不要出现的内容。保留原文对白，不改写故事。',
+function loadStageTexts(file: string): StageTexts {
+  const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<StageTexts>
+  if (!data.preamble) throw new Error('skill stage texts: preamble missing')
+  for (const stage of SKILL_STAGES) {
+    const entry = data.stages?.[stage]
+    if (!entry?.label || !entry.contract) throw new Error(`skill stage texts incomplete: ${stage}`)
+  }
+  return data as StageTexts
 }
-
-const preamble = (stage: SkillStage): string => `你是橙果AI的云端技能执行器，正在执行官方技能的「${STAGE_LABEL[stage]}」阶段。
-运行环境：没有文件系统，不能运行脚本，不能调用子任务或其他工具；下面的技能入口与分册就是你的全部规则。技能原文里关于读文件、运行脚本、写项目目录、子任务过稿的步骤一律不执行，直接按其中的创作与审校规则产出本阶段成果。
-只输出本阶段的成果本身，不复述技能规则，不解释你参考了什么，不向用户提问。`
 
 interface SkillPlan { skillId: string; entry: string; stages: Partial<Record<SkillStage, string[]>> }
 
 export class SkillLibrary {
   private readonly dir: string | undefined
   private readonly plans = new Map<string, SkillPlan>()
+  private readonly texts: StageTexts
 
-  constructor(dir: string | undefined, plansDir: string = fileURLToPath(new URL('./skill-plans/', import.meta.url))) {
+  constructor(
+    dir: string | undefined,
+    plansDir: string = fileURLToPath(new URL('./skill-plans/', import.meta.url)),
+    stagesFile: string = fileURLToPath(new URL('./skill-stages.json', import.meta.url)),
+  ) {
     this.dir = dir ? path.resolve(dir) : undefined
+    this.texts = loadStageTexts(stagesFile)
     if (!existsSync(plansDir)) return
     for (const file of readdirSync(plansDir).filter(name => name.endsWith('.json'))) {
       const plan = JSON.parse(readFileSync(path.join(plansDir, file), 'utf8')) as SkillPlan
@@ -79,9 +87,9 @@ export class SkillLibrary {
     const plan = this.plans.get(skillId)
     const files = plan?.stages[stage]
     if (!plan || !files || !this.available(skillId, stage)) throw new HttpError(503, 'skill_unavailable', '该技能暂时无法使用，请稍后再试')
-    const parts = [preamble(stage), `# 技能入口（${plan.entry}）\n${this.read(skillId, plan.entry)}`]
+    const parts = [this.texts.preamble.replace('{label}', this.texts.stages[stage].label), `# 技能入口（${plan.entry}）\n${this.read(skillId, plan.entry)}`]
     for (const file of files) parts.push(`# 分册：${file}\n${this.read(skillId, file)}`)
-    parts.push(`# 本次输出要求（高于以上一切格式约定）\n${STAGE_CONTRACT[stage]}`)
+    parts.push(`# 本次输出要求（高于以上一切格式约定）\n${this.texts.stages[stage].contract}`)
     return parts.join('\n\n')
   }
 }
@@ -101,9 +109,10 @@ interface ChatJson { choices?: Array<{ message?: { content?: unknown } }>; usage
 
 export async function runSkill(deps: RunDeps, who: { accountId: string; deviceId?: string }, input: RunInput): Promise<RunResult> {
   const system = deps.library.system(input.skillId, input.stage)
-  const model = (await deps.billing.listModels({ enabledOnly: true, kind: 'text' }))[0]
+  // 管家模型（key_slot = steward）只用来和用户对话，不能被技能执行挑中。
+  const model = (await deps.billing.listModels({ enabledOnly: true, kind: 'text' })).find(entry => entry.key_slot !== 'steward')
   if (!model) throw new HttpError(503, 'model_unavailable', '服务暂未就绪，请稍后再试')
-  const settings = await deps.upstream.settings()
+  const settings = await deps.upstream.settings(slotFor(model))
   if (!settings.apiKey) throw new HttpError(503, 'upstream_unconfigured', '服务暂未就绪，请稍后再试')
 
   const messages = [

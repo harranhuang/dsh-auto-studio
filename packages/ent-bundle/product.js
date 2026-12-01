@@ -10,7 +10,7 @@ export const PRODUCT = Object.freeze({
   englishName: 'Chengguo AI',
   attribution: '基于 DeepSeek Harness 构建',
   attributionEnglish: 'Built on DeepSeek Harness',
-  stage: 'P4',
+  stage: 'P4.5',
 })
 
 /**
@@ -23,7 +23,8 @@ export const CLOUD_CONTRACT = Object.freeze({
   baseUrl: 'https://api.orange.tokence.cn',
   llmBase: 'https://api.orange.tokence.cn/v1/llm',
   route: 'chengguo',
-  textModel: 'gemini-3.8-flash',
+  /** P4.5：工作台默认对话模型是管家，由它选择网关里的其他模型。 */
+  textModel: 'deepseek-v4.1-flash-1017',
   accessTokenRef: 'CHENGGUO_ACCESS_TOKEN',
 })
 
@@ -43,7 +44,7 @@ export const GATEWAY_CONTRACT = Object.freeze({
   managed: Object.freeze({
     provider: 'chengguo',
     route: 'chengguo',
-    textModel: 'gemini-3.8-flash',
+    textModel: 'deepseek-v4.1-flash-1017',
     /** 上游由云端持有，客户端不知道也不需要知道。 */
     upstream: 'cloud',
     userEditable: false,

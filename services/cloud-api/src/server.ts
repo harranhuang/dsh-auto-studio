@@ -8,6 +8,8 @@ import { Billing } from './billing.ts'
 import { loadConfig } from './config.ts'
 import { openDatabase } from './db.ts'
 import { Admins, Attempts } from './admin.ts'
+import { Catalog } from './catalog.ts'
+import { Upstream } from './proxy.ts'
 import { TokenSigner } from './security.ts'
 
 const config = loadConfig()
@@ -24,9 +26,17 @@ await db.query(
    ON CONFLICT (id) DO NOTHING`,
 )
 
+// P4.5：管家模型（工作台默认对话模型）使用管家 Key 槽位；同样价格为 0 并默认下架，由管理员定价并上架。
+await db.query(
+  `INSERT INTO models (id, display_name, kind, upstream_model, enabled, context_window, max_output_tokens, key_slot)
+   VALUES ('deepseek-v4.1-flash-1017', '橙果管家模型', 'text', 'deepseek-v4.1-flash-1017', false, 1000000, 32768, 'steward')
+   ON CONFLICT (id) DO NOTHING`,
+)
+
 const app = await buildApp({ db, config, version })
 const billing = new Billing(db)
 const attempts = new Attempts(db)
+const catalog = new Catalog(db, new Upstream(db, config.secretKey), fetch)
 const released = await billing.releaseStale(0)
 if (released) app.log.warn({ released }, 'released stale holds left by a previous process')
 
@@ -35,6 +45,12 @@ const timer = setInterval(() => {
   attempts.prune().catch(error => app.log.error({ err: error }, 'prune failed'))
 }, 10 * 60 * 1000)
 timer.unref()
+
+// 每小时同步一次上游模型目录（失败只记日志；也可在后台手动触发）。
+const catalogTimer = setInterval(() => {
+  catalog.sync().catch(error => app.log.warn({ err: error }, 'catalog sync failed'))
+}, 60 * 60 * 1000)
+catalogTimer.unref()
 
 await app.listen({ host: config.host, port: config.port })
 
