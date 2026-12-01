@@ -242,5 +242,5 @@ export function apply(ctx) {
   for (const definition of [...TOOL_DEFS, ...DRAMA_TOOL_DEFS]) {
     ctx.effect(() => ctx.tools.register({ ...guarded(definition), output: TEXT_OUTPUT }), `ent-studio: tool ${definition.name}`)
   }
-  ctx.logger?.info?.(`[ent-bundle] P3 preset ready: ${TOOL_DEFS.length} novel tools + ${DRAMA_TOOL_DEFS.length} drama tools + official skills`)
+  ctx.logger?.info?.(`[ent-bundle] P4 preset ready: ${TOOL_DEFS.length} novel tools + ${DRAMA_TOOL_DEFS.length} drama tools + official skills`)
 }

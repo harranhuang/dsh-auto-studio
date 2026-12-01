@@ -18,6 +18,7 @@ import type { Database } from './db.ts'
 import { HttpError } from './errors.ts'
 import { CARD_TYPES, type CardType, Licensing } from './licensing.ts'
 import { type ChatBody, SseUsageTap, Upstream, estimateHold, readUsage } from './proxy.ts'
+import { MAX_IMAGE_PROMPT_CHARS, isImageSize, runImage } from './image-runner.ts'
 import { SkillJobs } from './skill-jobs.ts'
 import { MAX_INPUT_CHARS, SkillLibrary, isSkillStage, runSkill } from './skill-runner.ts'
 import { ALL_SKILL_IDS, catalogWith } from './skills.ts'
@@ -42,6 +43,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const attempts = new Attempts(db)
   const skills = new SkillLibrary(config.skillsDir)
   const skillJobs = new SkillJobs(deps.skillJobs)
+  const imageJobs = new SkillJobs(deps.skillJobs)
 
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -301,6 +303,38 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.header('cache-control', 'no-store').send(job)
   })
 
+  /**
+   * 图像任务（P4）：文生图。与技能任务同一套“提交即返回、短请求轮询”：一张图可能要几十秒，不占一条长连接。
+   * 每次一张；按张固定价预扣，成功结算，失败退回。结果（base64）只在内存里保留 15 分钟，不落盘、不进日志。
+   */
+  app.post('/v1/client/images/jobs', async (request, reply) => {
+    const auth = await proxyAuth(request)
+    const input = body<{ prompt?: string; size?: string }>(request)
+    const prompt = String(input.prompt ?? '').trim()
+    const size = input.size === undefined || input.size === '' ? undefined : String(input.size)
+    if (!prompt || prompt.length > MAX_IMAGE_PROMPT_CHARS) throw new HttpError(400, 'invalid_prompt', `提示词为空或超过 ${MAX_IMAGE_PROMPT_CHARS} 字`)
+    if (size !== undefined && !isImageSize(size)) throw new HttpError(400, 'invalid_size', '图片尺寸格式应为 宽x高，例如 1024x1536')
+    const appVersion = String(request.headers['x-chengguo-app-version'] ?? '')
+    const jobId = imageJobs.start(
+      auth.account.id,
+      () => runImage(
+        { billing, upstream, fetch: upstreamFetch, warn: message => app.log.warn(message) },
+        { accountId: auth.account.id, deviceId: auth.deviceId },
+        { prompt, ...(size ? { size } : {}), appVersion, purpose: 'image' },
+      ),
+      error => request.log.error({ err: error }, 'unhandled error in image job'),
+    )
+    return reply.status(202).send({ jobId })
+  })
+
+  /** 查询图像任务：只有提交者本人能看到；只需登录，卡过期后也能取回已经付费的图片。 */
+  app.get<{ Params: { id: string } }>('/v1/client/images/jobs/:id', async (request, reply) => {
+    const auth = await clientAuth(request)
+    const job = imageJobs.get(auth.account.id, request.params.id)
+    if (!job) throw new HttpError(404, 'job_not_found', '任务不存在或已过期，请重新发起')
+    return reply.header('cache-control', 'no-store').send(job)
+  })
+
   /* ---------------------------------------------------------------- 管理员 */
 
   app.post('/v1/admin/login', async (request) => {
@@ -337,7 +371,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       `SELECT count(*)::int AS calls, count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
               COALESCE(sum(charged_amount), 0)::bigint AS charged, COALESCE(sum(cost_amount), 0)::bigint AS cost,
               COALESCE(sum(input_tokens), 0)::bigint AS input, COALESCE(sum(output_tokens), 0)::bigint AS output
-         FROM usage_events WHERE created_at > now() - interval '24 hours' AND status <> 'pending'`,
+         FROM usage_events WHERE created_at > now() - interval '24 hours' AND status <> 'pending' AND kind = 'text'`,
+    )).rows[0]!
+    const images = (await db.query<{ calls: number; ok: number; charged: number; cost: number; units: number }>(
+      `SELECT count(*)::int AS calls, count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
+              COALESCE(sum(charged_amount), 0)::bigint AS charged, COALESCE(sum(cost_amount), 0)::bigint AS cost,
+              COALESCE(sum(units) FILTER (WHERE status = 'succeeded'), 0)::int AS units
+         FROM usage_events WHERE created_at > now() - interval '24 hours' AND status <> 'pending' AND kind = 'image'`,
     )).rows[0]!
     const versions = (await db.query<{ app_version: string; n: number }>(
       `SELECT app_version, count(*)::int AS n FROM devices WHERE last_seen_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC LIMIT 10`,
@@ -362,6 +402,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         calls: usage.calls, successRate: usage.calls ? Number((usage.ok / usage.calls).toFixed(4)) : null,
         chargedYuan: microToYuan(Number(usage.charged)), costYuan: microToYuan(Number(usage.cost)),
         inputTokens: Number(usage.input), outputTokens: Number(usage.output),
+      },
+      images24h: {
+        calls: images.calls, images: Number(images.units), failed: images.calls - images.ok,
+        successRate: images.calls ? Number((images.ok / images.calls).toFixed(4)) : null,
+        chargedYuan: microToYuan(Number(images.charged)), costYuan: microToYuan(Number(images.cost)),
       },
       balanceTotalYuan: microToYuan(await one('SELECT COALESCE(sum(balance), 0)::bigint FROM accounts')),
       versions: versions.map(row => ({ version: row.app_version || '未知', devices: row.n })),
@@ -564,12 +609,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (q.account) where.push(`u.account_id = $${params.push(q.account)}`)
     if (q.model) where.push(`u.model_id = $${params.push(q.model)}`)
     if (q.status) where.push(`u.status = $${params.push(q.status)}`)
+    if (q.kind) where.push(`u.kind = $${params.push(q.kind)}`)
     if (q.from) where.push(`u.created_at >= $${params.push(q.from)}`)
     if (q.to) where.push(`u.created_at < $${params.push(q.to)}`)
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
     const rows = (await db.query(
       `SELECT u.id, u.account_id, a.username, u.model_id, u.status, u.charged_amount, u.cost_amount, u.input_tokens, u.output_tokens,
-              u.cached_tokens, u.latency_ms, u.error_code, u.app_version, u.purpose, u.created_at
+              u.cached_tokens, u.kind, u.units, u.latency_ms, u.error_code, u.app_version, u.purpose, u.created_at
          FROM usage_events u JOIN accounts a ON a.id = u.account_id ${clause} ORDER BY u.created_at DESC LIMIT ${limit} OFFSET ${offset}`, params,
     )).rows
     const total = Number((await db.query(`SELECT count(*)::int AS n FROM usage_events u ${clause}`, params)).rows[0]!.n)
@@ -582,7 +628,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   adminRoute('GET', '/usage/daily', async (request) => {
     const days = Math.min(Math.max(Number((request.query as Record<string, string>).days ?? 30), 1), 180)
     const rows = (await db.query<{ day: string; model_id: string; calls: number; ok: number; charged: number; cost: number; input: number; output: number; p50: number }>(
-      `SELECT to_char(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day, model_id, count(*)::int AS calls,
+      `SELECT to_char(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day, model_id, max(kind) AS kind, count(*)::int AS calls,
               count(*) FILTER (WHERE status = 'succeeded')::int AS ok, COALESCE(sum(charged_amount), 0)::bigint AS charged,
               COALESCE(sum(cost_amount), 0)::bigint AS cost, COALESCE(sum(input_tokens), 0)::bigint AS input,
               COALESCE(sum(output_tokens), 0)::bigint AS output, COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int AS p50

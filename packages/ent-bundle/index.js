@@ -66,6 +66,16 @@ function sendJson(res, statusCode, body) {
   res.end(JSON.stringify(body))
 }
 
+/** 图片等二进制响应：类型只取资产库记录的图片类型，禁止浏览器猜测内容类型。 */
+function sendBinary(res, { mime, buffer }) {
+  res.statusCode = 200
+  res.setHeader('content-type', ['image/png', 'image/jpeg', 'image/webp'].includes(mime) ? mime : 'application/octet-stream')
+  res.setHeader('content-length', buffer.length)
+  res.setHeader('cache-control', 'private, max-age=300')
+  res.setHeader('x-content-type-options', 'nosniff')
+  res.end(buffer)
+}
+
 async function readJsonBody(req) {
   const chunks = []
   let size = 0
@@ -154,8 +164,8 @@ export function apply(ctx) {
         if (rejection) { sendJson(res, rejection, { ok: false, error: 'unauthorized' }); return }
 
         // 路由键：项目 id 与子资源 id 归一成 ":"，例如 POST /projects/:/candidates/:/accept。
-        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history', 'shots']
-        const route = `${method} /${parts.map((part, index) => (parts[0] === 'projects' && index === 1) || (index === 3 && ID_SEGMENTS.includes(parts[2])) ? ':' : part).join('/')}`
+        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history', 'shots', 'assets']
+        const route = `${method} /${parts.map((part, index) => (parts[0] === 'projects' && index === 1) || (index === 3 && ID_SEGMENTS.includes(parts[2]) && part !== 'generate') ? ':' : part).join('/')}`
         const projectId = parts[0] === 'projects' ? parts[1] : undefined
 
         // 未登录、无有效卡或连不上云端时，工作台只读不写（与 Agent 无法调用模型一致）。
@@ -167,6 +177,7 @@ export function apply(ctx) {
         // 漫剧项目的工作台路由由 lib/drama-routes.js 处理；绑定、技能档位等共用路由返回 undefined，继续走下面的 switch。
         if (projectId && (await getProject(projectId)).type === 'drama') {
           const handled = await dramaRoute({ route, parts, url, projectId, readBody: () => readJsonBody(req), approver: () => approverName(cloud) })
+          if (handled?.binary) { sendBinary(res, handled.binary); return }
           if (handled) { sendJson(res, handled.status, handled.body); return }
         }
 

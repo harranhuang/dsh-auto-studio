@@ -7,6 +7,8 @@ import {
   ARTIFACTS, STAGE_ORDER, addShot, applyStoryboardCsv, checkDrama, deleteShot, dramaStatus, exportStoryboardCsv,
   previewStoryboardCsv, readArtifact, readShot, saveArtifact, saveCast, setStage, updateShot,
 } from './drama.js'
+import { listAssets, assetPath, ASSET_KINDS } from './assets.js'
+import { generateImage, shotAssets } from './drama-images.js'
 import { createDramaProject } from './drama-project.js'
 import { SKILL_STAGES, runDramaSkill } from './drama-skills.js'
 
@@ -189,5 +191,46 @@ export const DRAMA_TOOL_DEFS = [
       required: ['stage'],
     },
     async execute(args) { return runDramaSkill({ projectId: await resolveProjectId(args.projectId), stage: args.stage, instruction: args.instruction, shots: args.shots, includeSource: args.includeSource === true, confirmReplace: args.confirmReplace === true }) },
+  },
+  {
+    name: 'ent_drama_image_generate',
+    description: 'Generate ONE image with the cloud text-to-image model and save it into the project asset library, linked to the target. kind=character (target = character id such as C01, from stage D2), scene (target = scene id such as E001-S01, from D2), keyframe (target = shot id; the shot must already have an image prompt, from D3), cover (no target, from D3). The prompt is built by the system from the storyboard; you only choose the target. Billed per image from the account balance (about 0.015 yuan). If the target already has an image the call is refused: pass confirmRegenerate=true only when the user asked for a new version. Existing character and scene images are linked and shown only; they are NOT sent to the model as references (image-to-image is not implemented). Never loop over many targets without the user asking for them.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: PROJECT_ID,
+        kind: { type: 'string', enum: ASSET_KINDS },
+        target: { type: 'string', description: 'Character id, scene id or shot id, depending on kind. Omit for cover.' },
+        confirmRegenerate: { type: 'boolean', description: 'Must be true to generate again for a target that already has an image; only when the user asked for a new version.' },
+      },
+      required: ['kind'],
+    },
+    async execute(args) { return generateImage({ projectId: await resolveProjectId(args.projectId), kind: args.kind, target: args.target, confirmRegenerate: args.confirmRegenerate === true }) },
+  },
+  {
+    name: 'ent_drama_assets_list',
+    description: 'List the project image assets (name, kind, status, file path, links to character / scene / shot), newest first, optionally filtered. Statuses: generating, succeeded, adopted (chosen by the user), rejected, failed. Image content is not returned; use the file path.',
+    parameters: {
+      type: 'object',
+      properties: {
+        projectId: PROJECT_ID,
+        kind: { type: 'string', enum: ASSET_KINDS },
+        character: { type: 'string', description: 'Character id such as C01.' },
+        scene: { type: 'string', description: 'Scene id such as E001-S01.' },
+        shot: SHOT_ID,
+        status: { type: 'string', enum: ['generating', 'succeeded', 'adopted', 'rejected', 'failed'] },
+      },
+    },
+    async execute(args) {
+      const projectId = await resolveProjectId(args.projectId)
+      const assets = await listAssets({ projectId, kind: args.kind, character: args.character, scene: args.scene, shot: args.shot, status: args.status })
+      return { total: assets.length, assets: assets.map(item => ({ asset: item.id, name: item.name, kind: item.kind, status: item.status, file: assetPath(projectId, item), links: item.links, chargedYuan: item.charged_yuan, error: item.error })) }
+    },
+  },
+  {
+    name: 'ent_drama_shot_assets',
+    description: 'Which assets a shot uses: its own keyframes, plus the images of the characters in the shot and of the scene it belongs to (reference assets). Call this to answer "which assets does shot X use"; it reads the asset library and changes nothing.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID, shot: SHOT_ID }, required: ['shot'] },
+    async execute(args) { return shotAssets({ projectId: await resolveProjectId(args.projectId), shot: args.shot }) },
   },
 ]

@@ -149,6 +149,35 @@ export class Billing {
     })
   }
 
+  /**
+   * 固定价结算（图像按张、视频按秒）：实际费用 = 单价 × 数量。多扣的预扣退回，不足时最多补扣到余额为 0。
+   * units 写入 usage_events.units，成本价未填时 cost_amount 为空。
+   */
+  async settleFixed(usageId: string, input: { model: ModelRow; units: number; latencyMs: number }): Promise<{ charged: number }> {
+    const { model, units } = input
+    const price = model.kind === 'video' ? model.price_per_second : model.price_per_image
+    const unitCost = model.kind === 'video' ? model.cost_per_second : model.cost_per_image
+    return this.db.tx(async (tx) => {
+      const row = (await tx.query<{ account_id: string; hold_amount: number; status: string }>('SELECT * FROM usage_events WHERE id = $1 FOR UPDATE', [usageId])).rows[0]
+      if (!row || row.status !== 'pending') return { charged: 0 }
+      let charged = Math.ceil(price * units)
+      const delta = row.hold_amount - charged
+      if (delta > 0) {
+        await applyLedger(tx, { accountId: row.account_id, kind: 'settle', amount: delta, usageId, reason: '结算退回预扣差额' })
+      } else if (delta < 0) {
+        const balance = (await tx.query<{ balance: number }>('SELECT balance FROM accounts WHERE id = $1 FOR UPDATE', [row.account_id])).rows[0]!.balance
+        const extra = Math.min(-delta, balance)
+        if (extra > 0) await applyLedger(tx, { accountId: row.account_id, kind: 'settle', amount: -extra, usageId, reason: '结算补扣' })
+        charged = row.hold_amount + extra
+      }
+      await tx.query(
+        `UPDATE usage_events SET status = 'succeeded', charged_amount = $2, cost_amount = $3, units = $4, latency_ms = $5, finished_at = now() WHERE id = $1`,
+        [usageId, charged, unitCost === null ? null : Math.ceil(unitCost * units), units, Math.round(input.latencyMs)],
+      )
+      return { charged }
+    })
+  }
+
   /** 失败：全额退回预扣，不扣费。 */
   async release(usageId: string, input: { errorCode: string; latencyMs: number }): Promise<void> {
     await this.db.tx(async (tx) => {

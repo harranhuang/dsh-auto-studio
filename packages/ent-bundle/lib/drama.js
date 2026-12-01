@@ -9,9 +9,10 @@
  * 门禁规则与小说线一致：只有工作台（用户）能批准；改动某门禁审过的内容，该门禁及其后的门禁自动失效。
  */
 import { randomBytes } from 'node:crypto'
-import { copyFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 
+import { atomicWrite } from './fs-atomic.js'
 import { projectsRoot, touchProject } from './projects.js'
 import { PROMPT_FIELDS as PROMPT_TEXT_FIELDS, STORY_FIELDS, checkStoryboard, emptyStoryboard, normaliseShot, normaliseStoryboard, shotId } from './drama-model.js'
 import { previewCsvImport, storyboardToCsv } from './drama-csv.js'
@@ -34,13 +35,6 @@ export const ARTIFACTS = Object.freeze({ story: '01-故事方案.md', script: '0
 function projectDir(projectId) {
   if (typeof projectId !== 'string' || !/^p-[a-z0-9]{8}$/.test(projectId)) throw new Error('invalid projectId')
   return path.join(projectsRoot(), projectId)
-}
-
-async function atomicWrite(file, content) {
-  await mkdir(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${randomBytes(4).toString('hex')}`
-  await writeFile(tmp, content, 'utf8')
-  await rename(tmp, file)
 }
 
 async function readText(file, fallback = null) {

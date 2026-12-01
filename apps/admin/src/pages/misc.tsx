@@ -37,7 +37,7 @@ export function ModelsPage() {
     <>
       <Space style={{ marginBottom: 16 }}>
         <Button type="primary" onClick={() => setEditing({ kind: 'text', enabled: false, context_window: 1000000, max_output_tokens: 32768, sort_order: 0 })}>新增模型</Button>
-        <Typography.Text type="secondary">文本按每百万 Token 计价（缓存命中按普通输入计）；图像按张、视频按秒（P4/P5 启用）。成本价选填，仅用于看毛利。</Typography.Text>
+        <Typography.Text type="secondary">文本按每百万 Token 计价（缓存命中按普通输入计）；图像按张（P4 已启用，目前只有文生图）、视频按秒（P5 启用）。成本价选填，仅用于看毛利。</Typography.Text>
       </Space>
       <Table loading={query.isLoading} rowKey="id" dataSource={models} pagination={false} columns={[
         { title: '模型 ID', dataIndex: 'id', render: value => <Typography.Text code>{value}</Typography.Text> },
@@ -199,7 +199,7 @@ export function UsagePage() {
       </Row>
       <Card title="按日按模型" size="small">
         <Table size="small" rowKey={(row: any) => `${row.day}-${row.model_id}`} loading={daily.query.isLoading} dataSource={rows} pagination={{ pageSize: 10 }} columns={[
-          { title: '日期', dataIndex: 'day' }, { title: '模型', dataIndex: 'model_id' }, { title: '调用', dataIndex: 'calls', align: 'right' },
+          { title: '日期', dataIndex: 'day' }, { title: '模型', dataIndex: 'model_id' }, { title: '类型', dataIndex: 'kind', render: (value: string) => KIND_LABEL[value] ?? value }, { title: '调用', dataIndex: 'calls', align: 'right' },
           { title: '成功率', dataIndex: 'success_rate', align: 'right', render: value => value === null ? '—' : `${(value * 100).toFixed(1)}%` },
           { title: '输入', dataIndex: 'input', align: 'right' }, { title: '输出', dataIndex: 'output', align: 'right' },
           { title: '扣费', dataIndex: 'charged_yuan', align: 'right', render: yuan }, { title: '成本', dataIndex: 'cost_yuan', align: 'right', render: yuan },
@@ -212,6 +212,7 @@ export function UsagePage() {
       }>
         <Table {...tableProps} rowKey="id" size="small" scroll={{ x: 1100 }} columns={[
           { title: '时间', dataIndex: 'created_at', render: time }, { title: '账户', dataIndex: 'username' }, { title: '模型', dataIndex: 'model_id' },
+          { title: '类型', dataIndex: 'kind', render: (value: string) => KIND_LABEL[value] ?? value },
           { title: '结果', dataIndex: 'status', render: (value, row: any) => value === 'succeeded' ? <Tag color="green">成功</Tag> : value === 'failed' ? <Tag color="red">{row.error_code}</Tag> : <Tag>进行中</Tag> },
           { title: '输入', dataIndex: 'input_tokens', align: 'right' }, { title: '输出', dataIndex: 'output_tokens', align: 'right' },
           { title: '扣费', dataIndex: 'charged_yuan', align: 'right', render: yuan }, { title: '延迟', dataIndex: 'latency_ms', align: 'right', render: value => value === null ? '—' : `${value} ms` },

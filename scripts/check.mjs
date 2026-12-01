@@ -324,6 +324,61 @@ try {
       if (!(down instanceof cloudModule.CloudError) || down.code !== 'unreachable' || polls !== 21) fail(`polling must give up after 20 dropped polls in a row, got ${down?.code} after ${polls} polls`)
       ok('cloud client: skill runs submit a job and poll with short requests (retries a dropped poll, restores a failed job as an error, 15 s per request)')
     }
+    // 回归（P4）：图像任务与技能共用「提交加短请求轮询」，走图像接口；成功、失败、连不上都立刻刷新余额；不使用同步长连接。
+    {
+      const realFetch = globalThis.fetch
+      const realTimeout = AbortSignal.timeout
+      const savedPoll = client.skillPollMs
+      const calls = []
+      const refreshes = []
+      const bodies = []
+      const imageTimeouts = []
+      let polls = 0
+      let mode = 'ok'
+      AbortSignal.timeout = ms => { imageTimeouts.push(ms); return realTimeout.call(AbortSignal, ms) }
+      globalThis.fetch = async (url, init) => {
+        const pathname = new URL(String(url)).pathname
+        if (pathname === '/v1/client/me') { refreshes.push(mode); return Response.json({ balance: { micro: 4000000, yuan: '4' } }) }
+        calls.push(`${init?.method ?? 'GET'} ${pathname}`)
+        if (init?.method === 'POST') { bodies.push(JSON.parse(String(init.body))); return Response.json({ jobId: 'img_1' }, { status: 202 }) }
+        polls++
+        if (mode === 'failed') return Response.json({ status: 'failed', error: { code: 'upstream_400', message: '图像服务拒绝了这条提示词，请修改后重试', status: 400 } })
+        if (mode === 'down') throw new TypeError('fetch failed')
+        if (polls === 1) return Response.json({ status: 'running' })
+        return Response.json({ status: 'done', result: { image: 'aGk=', mime: 'image/png', model: 'gpt-image-2', chargedYuan: '0.015' } })
+      }
+      client.skillPollMs = 1
+      let result
+      let failure
+      let down
+      let firstRunCalls
+      try {
+        result = await client.runImage({ prompt: '一位老人', size: '1024x1536' })
+        firstRunCalls = [...calls]
+        mode = 'failed'
+        failure = await client.runImage({ prompt: '一位老人' }).catch(error => error)
+        mode = 'down'
+        polls = 0
+        down = await client.runImage({ prompt: '一位老人' }).catch(error => error)
+      } finally {
+        AbortSignal.timeout = realTimeout
+        globalThis.fetch = realFetch
+        client.skillPollMs = savedPoll
+      }
+      // 回归：图像结果带 2–3 MB 的 base64，慢线路上 15 秒收不完（曾因此扣费后一直超时）：轮询请求放宽到 120 秒，提交请求仍是 15 秒。
+      if (!imageTimeouts.includes(120000) || !imageTimeouts.includes(15000)) fail(`image polls must allow 120 s per request while submits keep 15 s, got ${[...new Set(imageTimeouts)].join(',')}`)
+      if (result?.image !== 'aGk='|| result.mime !== 'image/png' || result.chargedYuan !== '0.015') fail('a finished image job must return image, mime and charge')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      if (refreshes.join(',') !== 'ok,failed,down') fail(`every image run (finished, failed or dropped) must refresh the balance once, got ${refreshes.join(',')}`)
+      const imagePoll = 'GET /v1/client/images/jobs/img_1'
+      if (firstRunCalls.join('|') !== ['POST /v1/client/images/jobs', imagePoll, imagePoll].join('|')) fail(`image runs must submit a job and poll it, got ${firstRunCalls.join(', ')}`)
+      if (calls.some(call => call.includes('/skills/'))) fail('image runs must not touch the skill endpoints')
+      if (bodies[0]?.prompt !== '一位老人' || bodies[0]?.size !== '1024x1536') fail('the prompt and size are sent to the cloud')
+      if ('size' in bodies[1]) fail('size is omitted when not given')
+      if (!(failure instanceof cloudModule.CloudError) || failure.status !== 400 || failure.code !== 'upstream_400') fail(`a failed image job must be restored as CloudError 400/upstream_400, got ${failure?.status}/${failure?.code}`)
+      if (!(down instanceof cloudModule.CloudError) || down.code !== 'unreachable' || polls !== 21) fail(`image polling must give up after 20 dropped polls in a row, got ${down?.code} after ${polls} polls`)
+      ok('cloud client: image runs submit a job and poll the image endpoint, refresh the balance every time, restore failures as errors')
+    }
     await client.writeSession({ refreshToken: 'r-1' })
     await client.clearSession()
     if (refs.has('CHENGGUO_ACCESS_TOKEN') || records.size) fail('logout must clear the stored session and token')

@@ -38,6 +38,12 @@ export function OverviewPage() {
         </Col>
       </Row>
       <Row gutter={[16, 16]}>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时图片（张 / 调用）" value={`${data.images24h.images} / ${data.images24h.calls}`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时图片成功率" value={data.images24h.successRate === null ? '—' : `${(data.images24h.successRate * 100).toFixed(1)}%`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时图片扣费" value={`¥${data.images24h.chargedYuan}`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时图片成本（估）" value={`¥${data.images24h.costYuan}`} /></Card></Col>
+      </Row>
+      <Row gutter={[16, 16]}>
         <Col xs={24} md={12}>
           <Card title="客户端版本分布（30 天内活跃设备）">
             <Table size="small" pagination={false} rowKey="version" dataSource={data.versions}

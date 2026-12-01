@@ -172,12 +172,35 @@ export class CloudClient {
       return await this.runSkillJob(task)
     } finally {
       // 云端的预扣、结算或退款都已完成：立刻刷新余额，右栏不必等下一次 60 秒心跳（刷新失败不影响技能结果）。
-      void this.request('GET', '/v1/client/me', undefined, this.access).then(me => { if (me?.balance) this.set({ balance: me.balance }) }, () => {})
+      this.refreshBalance()
     }
   }
 
-  async runSkillJob({ skillId, stage, instruction, context }) {
-    const { jobId } = await this.request('POST', '/v1/client/skills/jobs', { skillId, stage, instruction, context }, await this.requireAccess())
+  runSkillJob({ skillId, stage, instruction, context }) {
+    return this.runJob('/v1/client/skills/jobs', { skillId, stage, instruction, context })
+  }
+
+  /**
+   * 云端文生图（P4）：返回 { image（base64）, mime, model, chargedYuan }。提示词只发给云端，由云端转给上游。
+   * 与技能同样走“提交任务加短请求轮询”，结束后立即刷新余额。
+   */
+  async runImage({ prompt, size }) {
+    try {
+      // 结果里带着 base64 图片（约 2–3 MB），在慢线路上 15 秒收不完：图像任务的单次请求放宽到 120 秒。
+      return await this.runJob('/v1/client/images/jobs', { prompt, ...(size ? { size } : {}) }, { pollTimeoutMs: 120_000 })
+    } finally {
+      this.refreshBalance()
+    }
+  }
+
+  /** 后台刷新余额：失败不影响调用结果，下一次心跳会再核对。 */
+  refreshBalance() {
+    void this.request('GET', '/v1/client/me', undefined, this.access).then(me => { if (me?.balance) this.set({ balance: me.balance }) }, () => {})
+  }
+
+  /** 提交任务并轮询到结束：技能与图像共用。base 是任务接口路径（不含任务号）。 */
+  async runJob(base, payload, { pollTimeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+    const { jobId } = await this.request('POST', base, payload, await this.requireAccess())
     if (!jobId) throw new CloudError(502, 'invalid_response', '云端没有返回任务号')
     // 云端在后台跑完并结算；这里用短请求轮询。链路上任何一跳的空闲超时或断连，都不会再让已经付费的结果丢掉。
     const deadline = Date.now() + SKILL_JOB_MAX_MS
@@ -186,7 +209,7 @@ export class CloudClient {
       await new Promise(resolve => setTimeout(resolve, this.skillPollMs))
       let job
       try {
-        job = await this.request('GET', `/v1/client/skills/jobs/${encodeURIComponent(jobId)}`, undefined, await this.requireAccess())
+        job = await this.request('GET', `${base}/${encodeURIComponent(jobId)}`, undefined, await this.requireAccess(), pollTimeoutMs)
         unreachable = 0
       } catch (error) {
         if (error instanceof CloudError && error.code === 'unreachable' && ++unreachable <= SKILL_POLL_MAX_UNREACHABLE) continue

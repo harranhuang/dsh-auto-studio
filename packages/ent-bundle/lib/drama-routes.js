@@ -2,7 +2,9 @@
  * 漫剧项目的工作台路由（P3）。index.js 在项目类型为 drama 时先交给这里，返回 undefined 表示不处理。
  * 用户在工作台的写操作走与 Agent 工具相同的 drama.js 函数；门禁批准与撤回只在这里提供。
  */
+import { assetPath, listAssets, readAssetFile, setAssetStatus } from './assets.js'
 import { storyboardToCsv } from './drama-csv.js'
+import { generateImage, shotAssets } from './drama-images.js'
 import * as drama from './drama.js'
 import { runDramaSkill } from './drama-skills.js'
 import { getProject } from './projects.js'
@@ -74,6 +76,27 @@ export async function dramaRoute({ route, parts, url, projectId, readBody, appro
       const body = await readBody()
       return ok({ run: await runDramaSkill({ projectId, stage: body.stage, instruction: body.instruction, shots: body.shots, includeSource: body.includeSource === true, confirmReplace: body.confirmReplace === true }) })
     }
+    case 'GET /projects/:/assets': {
+      const q = name => url.searchParams.get(name) ?? undefined
+      const assets = await listAssets({ projectId, kind: q('kind'), character: q('character'), scene: q('scene'), shot: q('shot'), status: q('status') })
+      return ok({ assets: assets.map(item => ({ ...item, path: assetPath(projectId, item) })) })
+    }
+    case 'GET /projects/:/assets/:/file': {
+      const { asset, buffer } = await readAssetFile({ projectId, id: parts[3] })
+      return { status: 200, binary: { mime: asset.mime || 'image/png', buffer } }
+    }
+    case 'POST /projects/:/assets/generate': {
+      // 用户在工作台点按钮生成：与 Agent 工具走同一函数，同样需要确认才会对同一目标重复生成。
+      const body = await readBody()
+      return ok({ result: await generateImage({ projectId, kind: body.kind, target: body.target, confirmRegenerate: body.confirmRegenerate === true }) })
+    }
+    case 'PUT /projects/:/assets/:': {
+      // 采纳、拒绝只在工作台提供（Agent 没有这个入口）。
+      const body = await readBody()
+      return ok({ asset: await setAssetStatus({ projectId, id: parts[3], status: body.status }) })
+    }
+    case 'GET /projects/:/shots/:/assets':
+      return ok(await shotAssets({ projectId, shot: parts[3] }))
     default:
       return undefined
   }

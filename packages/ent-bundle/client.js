@@ -769,12 +769,62 @@ window.__ModuleLoader__.load({
       return h('span', { style: { display: 'inline-flex', gap: 4, alignItems: 'center' } }, dot(props.row.has_image_prompt, '图像'), dot(props.row.has_negative_prompt, '负向'), dot(props.row.has_video_prompt, '视频'))
     }
 
-    /** 右侧媒体画廊骨架（P3）：只有空状态，不调用任何图像或视频服务；P4 起这里展示与镜头关联的资产。 */
-    function MediaGallery(props) {
-      return h('div', { style: { border: '1px dashed ' + C.border, borderRadius: 12, padding: 12 } },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '媒体画廊'), h(Pill, null, 'P4 开放')),
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 } }, [0, 1, 2].map(index => h('div', { key: index, style: { aspectRatio: '9 / 16', borderRadius: 7, background: C.code } }))),
-        h(Muted, { style: { marginTop: 8, fontSize: 11 } }, props.shotId ? `${props.shotId} 暂无关联的图片或视频。` : '选中镜头后，这里会显示与它关联的图片和视频。'))
+    /** 图片画廊（P4）：选中镜头时只显示该镜关键帧、镜内人物图和所在场次的场景图；没有选中镜头时显示全部资产。采纳与拒绝只在这里由用户操作。 */
+    const GALLERY_KINDS = [['', '全部'], ['character', '人物'], ['scene', '场景'], ['keyframe', '关键帧'], ['cover', '封面']]
+    const ASSET_STATUS = { generating: ['生成中', 'warn'], succeeded: ['已生成', 'muted'], adopted: ['已采纳', 'ok'], rejected: ['已拒绝', 'danger'], failed: ['失败', 'danger'] }
+    const assetUrl = (projectId, asset) => `/api/ent-studio/projects/${projectId}/assets/${asset.id}/file?v=${encodeURIComponent(asset.updated_at)}`
+
+    function AssetGallery(props) {
+      const { projectId, shotId, status } = props
+      const [list, reloadList] = useLoader(() => api(`/projects/${projectId}/assets`), [projectId])
+      const [kind, setKind] = React.useState('')
+      const [previewId, setPreviewId] = React.useState(null)
+      const action = useAction(reloadList)
+      const review = useAction(reloadList)
+      React.useEffect(() => {
+        const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void reloadList() }, 4000)
+        return () => clearInterval(timer)
+      }, [reloadList])
+      const shot = shotId ? status.scenes.flatMap(scene => scene.shots.map(row => ({ ...row, scene_id: scene.id }))).find(row => row.id === shotId) : null
+      const related = item => !shot ? true : item.kind === 'keyframe' ? item.links.shot === shot.id : item.kind === 'character' ? shot.characters.includes(item.links.character) : item.kind === 'scene' ? item.links.scene === shot.scene_id : false
+      const all = list.data?.assets ?? []
+      const items = all.filter(related).filter(item => !kind || item.kind === kind)
+      const shown = all.find(item => item.id === previewId) ?? null
+      const targets = [...(shot ? [...shot.characters.map(id => ['character', id, `人物 ${id}`]), ['scene', shot.scene_id, `场景 ${shot.scene_id.slice(-3)}`], ['keyframe', shot.id, '本镜关键帧']] : []), ['cover', undefined, '封面']]
+      const generate = (kindName, target) => action.run(async () => {
+        const body = { kind: kindName, target }
+        try { return await api(`/projects/${projectId}/assets/generate`, { method: 'POST', body }) } catch (error) {
+          if (!/already has an image/.test(errText(error))) throw error
+          if (!window.confirm('这个目标已经有图片，再生成一张会再收费 0.015 元左右。继续吗？')) return null
+          return api(`/projects/${projectId}/assets/generate`, { method: 'POST', body: { ...body, confirmRegenerate: true } })
+        }
+      }, result => (result?.result ? `已生成 ${result.result.name}，扣费 ${result.result.chargedYuan} 元` : '已取消，没有扣费'))
+      const setStatus = next => review.run(() => api(`/projects/${projectId}/assets/${shown.id}`, { method: 'PUT', body: { status: next } }), '已更新')
+      const chip = ([id, label]) => h('button', { key: id, onClick: () => setKind(id), style: { fontSize: 10.5, padding: '2px 8px', borderRadius: 99, border: '1px solid ' + (kind === id ? C.accent : C.border), background: kind === id ? C.accentSoft : 'transparent', color: C.text, cursor: 'pointer' } }, label)
+      const thumb = item => h('button', { key: item.id, onClick: () => setPreviewId(item.id), title: item.name, style: { position: 'relative', padding: 0, border: '1px solid ' + C.border, borderRadius: 7, overflow: 'hidden', background: C.code, aspectRatio: '9 / 16', cursor: 'pointer', opacity: item.status === 'rejected' ? 0.45 : 1 } },
+        item.file ? h('img', { src: assetUrl(projectId, item), alt: item.name, loading: 'lazy', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } })
+          : h('div', { style: { padding: 6, fontSize: 10.5, color: item.status === 'failed' ? C.danger : C.muted, lineHeight: 1.5, textAlign: 'left' } }, item.status === 'generating' ? '生成中…' : (item.error || '失败')),
+        h('span', { style: { position: 'absolute', left: 4, bottom: 4 } }, h(Pill, { tone: ASSET_STATUS[item.status]?.[1] }, ASSET_STATUS[item.status]?.[0] ?? item.status)))
+      const overlay = shown ? h('div', { onClick: () => setPreviewId(null), style: { position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(20,14,8,.72)', display: 'grid', placeItems: 'center', padding: 24 } },
+        h('div', { onClick: event => event.stopPropagation(), style: { maxWidth: 'min(560px, 92vw)', maxHeight: '92vh', overflowY: 'auto', background: C.surface, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+          shown.file ? h('img', { src: assetUrl(projectId, shown), alt: shown.name, style: { maxWidth: '100%', maxHeight: '64vh', objectFit: 'contain', borderRadius: 8 } }) : null,
+          h('div', { style: { fontSize: 12, fontWeight: 650, color: C.ink } }, shown.name, ' ', h(Pill, { tone: ASSET_STATUS[shown.status]?.[1] }, ASSET_STATUS[shown.status]?.[0] ?? shown.status)),
+          h(Muted, null, shown.prompt_excerpt),
+          h(Notice, review.notice ?? {}),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+            shown.file && shown.status !== 'adopted' ? h(Button, { primary: true, disabled: action.busy, onClick: () => setStatus('adopted') }, '采纳') : null,
+            shown.file && shown.status !== 'rejected' ? h(Button, { danger: true, disabled: action.busy, onClick: () => setStatus('rejected') }, '拒绝') : null,
+            shown.file && (shown.status === 'adopted' || shown.status === 'rejected') ? h(Button, { disabled: action.busy, onClick: () => setStatus('succeeded') }, '恢复') : null,
+            h(Button, { onClick: () => setPreviewId(null) }, '关闭')))) : null
+      return h('div', { style: { border: '1px solid ' + C.border, borderRadius: 12, padding: 12, background: C.surface } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '图片画廊'), h(Pill, { tone: 'accent' }, shot ? shot.id.split('-').pop() : '全部')),
+        h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 8 } }, GALLERY_KINDS.map(chip)),
+        items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 6 } }, items.map(thumb))
+          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shot ? `${shot.id} 还没有关联的图片。可以在下面生成本镜关键帧，或先为人物和场景生成参考图。` : '还没有图片。分镜完成后，可以在这里为人物、场景、镜头和封面生成。'),
+        h('div', { style: { fontSize: 11, color: C.muted, margin: '10px 0 5px' } }, '生成一张（约 0.015 元，扣账户余额）'),
+        h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, targets.map(([kindName, target, label]) => h(Button, { key: kindName + (target ?? ''), disabled: action.busy, onClick: () => generate(kindName, target) }, action.busy ? '处理中…' : label))),
+        !shown && action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null,
+        overlay)
     }
 
     function ShotDetail(props) {
@@ -800,7 +850,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { fontSize: 11, color: C.muted, marginBottom: 5 } }, '人物与参考资产位'),
           h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
             data.shot.characters.map(id => h(Pill, { key: 'c' + id, tone: 'accent' }, id)),
-            data.shot.reference_slots.length ? data.shot.reference_slots.map((slot, index) => h(Pill, { key: 's' + index, tone: slot.asset_id ? 'ok' : 'muted' }, `${slot.kind}:${slot.ref}${slot.asset_id ? ' ✓' : ''}`)) : h(Muted, null, '参考位尚未设置（P4 起可关联生成的资产）'))))
+            data.shot.reference_slots.length ? data.shot.reference_slots.map((slot, index) => h(Pill, { key: 's' + index, tone: slot.asset_id ? 'ok' : 'muted' }, `${slot.kind}:${slot.ref}${slot.asset_id ? ' ✓' : ''}`)) : h(Muted, null, '参考位尚未设置（图片与镜头的关联见右侧画廊；参考图暂不会传给模型）'))))
     }
 
     function DramaStoryboard(props) {
@@ -808,6 +858,9 @@ window.__ModuleLoader__.load({
       const rows = status.scenes.flatMap(scene => scene.shots)
       const [selected, setSelected] = React.useState(focusShot ?? null)
       const shotId = rows.some(row => row.id === selected) ? selected : (rows[0]?.id ?? null)
+      // 把当前镜头报告给 Page，右栏画廊据此只显示这一镜相关的资产；离开分镜页时清空。
+      React.useEffect(() => { props.onShot?.(shotId) }, [shotId])
+      React.useEffect(() => () => props.onShot?.(null), [])
       const board = status.storyboard
       if (rows.length === 0) {
         return h('div', null,
@@ -825,9 +878,7 @@ window.__ModuleLoader__.load({
                 h('span', { style: { color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${row.duration_seconds}s · ${row.characters.join('、') || '无人物'}`),
                 h(PromptDots, { row }))))),
             status.unassignedShots.length ? h(Notice, { error: true, message: `${status.unassignedShots.length} 个镜头引用了不存在的场次，请让 Agent 修复。` }) : null),
-          h('div', null,
-            h(ShotDetail, { key: shotId, projectId: status.project.id, shotId, reload }),
-            h('div', { style: { marginTop: 12 } }, h(MediaGallery, { shotId })))))
+          h(ShotDetail, { key: shotId, projectId: status.project.id, shotId, reload })))
     }
 
     const CSV_FIELD_LABELS = { framing: '景别', camera: '运镜', action: '动作', dialogue: '对白', notes: '备注', duration_seconds: '时长', characters: '人物', image_prompt: '图像提示词', negative_prompt: '负向提示词', video_prompt: '视频提示词', reference_slots: '参考位' }
@@ -1003,6 +1054,8 @@ window.__ModuleLoader__.load({
             h('span', { style: { width: 8, height: 8, borderRadius: 99, background: gateway?.configured ? C.success : '#d28b36' } }), gateway?.label ?? '正在检查服务'),
           h('div', { style: { fontSize: 10.5, color: C.muted, marginTop: 7, lineHeight: 1.55 } }, !gateway?.configured ? '未连接时 Agent 无法生成内容；工作台不会伪造结果。' : gateway.mode === 'customer' ? `写作模型：${gateway.model} · 企业自有网关，可在设置的「模型」页管理供应商。` : `写作模型：${gateway.model} · 托管模式，按用量从余额扣费。`)),
         h(AccountCard),
+        // 漫剧项目：右栏是图片画廊。在分镜页选中镜头时只显示该镜相关的资产，其他页显示全部。
+        project && status?.storyboard ? h('div', { style: { marginTop: 16 } }, h(AssetGallery, { key: project.id + ':' + (props.shotId ?? ''), projectId: project.id, shotId: props.shotId, status })) : null,
         section('当前项目'),
         project ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
           row('项目', project.title),
@@ -1017,7 +1070,7 @@ window.__ModuleLoader__.load({
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
           (status?.storyboard
-            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 本阶段不调用图像和视频服务，右侧画廊为空骨架']
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片只做文生图（约 0.015 元/张），结果进资产库；图生图尚未实现']
             : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
           ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },
@@ -1041,6 +1094,7 @@ window.__ModuleLoader__.load({
       const [selectedId, setSelectedId] = React.useState(null)
       const [tab, setTab] = React.useState('dashboard')
       const [artifactFocus, setArtifactFocus] = React.useState(null)
+      const [galleryShot, setGalleryShot] = React.useState(null)
 
       React.useEffect(() => {
         const activeId = bootstrap.data?.activeProject?.projectId
@@ -1071,7 +1125,7 @@ window.__ModuleLoader__.load({
       else if ((project.type === 'drama') !== Boolean(statusData.storyboard)) main = h(Muted, null, '读取项目…')
       else if (project.type === 'drama') {
         main = tab === 'artifacts' ? h(DramaArtifacts, { status: statusData, initial: artifactFocus, reload: reloadAll })
-          : tab === 'storyboard' ? h(DramaStoryboard, { status: statusData, focusShot: artifactFocus, reload: reloadAll })
+          : tab === 'storyboard' ? h(DramaStoryboard, { status: statusData, focusShot: artifactFocus, reload: reloadAll, onShot: setGalleryShot })
             : tab === 'csv' ? h(DramaCsv, { status: statusData, reload: reloadAll })
               : h(DramaDashboard, { status: statusData, action: dashboardAction, go })
       }
@@ -1092,7 +1146,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { minHeight: 0, flex: 1, display: 'grid', gridTemplateColumns: 'minmax(220px, 250px) minmax(520px, 1fr) minmax(240px, 284px)' } },
           h(ProjectRail, { projects, selectedId, tab, onTab: next => go(next), onSelect: select, onCreated: async id => { await reloadProjects(); await select(id); setTab('dashboard') }, reloadProjects, status: statusData }),
           h('main', { style: { minWidth: 0, overflowY: 'auto', background: 'rgba(255,255,255,.28)' } }, h('div', { style: { maxWidth: 980, margin: '0 auto', padding: '26px 28px 56px' } }, main)),
-          h(ContextRail, { bootstrap: bootstrap.data, project, status: statusData, hostBinding, catalog })))
+          h(ContextRail, { bootstrap: bootstrap.data, project, status: statusData, hostBinding, catalog, shotId: tab === 'storyboard' ? galleryShot : null })))
     }
 
     return {

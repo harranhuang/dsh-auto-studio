@@ -7,7 +7,8 @@
 import { randomUUID } from 'node:crypto'
 
 import { HttpError } from './errors.ts'
-import type { RunResult } from './skill-runner.ts'
+/** 技能与图像任务共用这套缓存：结果是一个可序列化的对象。 */
+type RunResult = object
 
 export interface JobError { code: string; message: string; status: number }
 export type JobView =
