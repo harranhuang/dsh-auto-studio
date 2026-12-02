@@ -27,7 +27,7 @@ let submitMode: 'ok' | 'fail' = 'ok'
 let submitted = 0
 const mockFetch: typeof fetch = async (input, init) => {
   const url = String(input)
-  if (url.includes('/h3/v2/query/video_generation/')) return Response.json({ status: state })
+  if (url.includes('/h3/v2/query/video_generation/')) return Response.json({ task: { id: 'up-task', status: state, ...(state === 'succeeded' ? { content: { url: 'https://example.invalid/v1/videos/up-task/content' }, usage: { output_seconds: 4 } } : {}) } })
   if (url.includes('/h3/v2/video_generation')) {
     submitted++
     calls.push({ url, auth: String((init?.headers as Record<string, string>)?.authorization ?? ''), body: JSON.parse(String(init?.body ?? '{}')) })

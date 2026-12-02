@@ -18,7 +18,6 @@ const QUERY_TIMEOUT_MS = 30_000
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000
 const DONE = new Set(['succeeded', 'success', 'completed', 'complete', 'done', 'finished'])
 const FAILED = new Set(['failed', 'failure', 'error', 'cancelled', 'canceled', 'expired', 'rejected'])
-
 const lastCheck = new Map<string, number>()
 const inflight = new Set<string>()
 
@@ -27,7 +26,8 @@ const lower = (value: unknown): string => (typeof value === 'string' ? value.tri
 /** 从查询响应里取状态词；字段名没有文档，几种常见位置都看。 */
 export function readUpstreamStatus(json: unknown): string {
   const body = (json ?? {}) as Record<string, any>
-  for (const value of [body.status, body.data?.status, body.task_status, body.data?.task_status, body.state, body.data?.state]) {
+  // 真实上游（2026-12-02 实测）：{"task":{"id":…,"status":"queued|running|succeeded","content":{…},"usage":{…}}}。
+  for (const value of [body.task?.status, body.status, body.data?.status, body.data?.task?.status, body.task_status, body.data?.task_status, body.state, body.data?.state]) {
     const status = lower(value)
     if (status) return status
   }
@@ -52,7 +52,11 @@ async function advance(deps: VideoDeps, row: VideoTaskRow): Promise<void> {
     response = await deps.fetch(`${settings.baseUrl}/h3/v2/query/video_generation/${encodeURIComponent(row.upstream_task_id!)}`, {
       headers: { authorization: `Bearer ${settings.apiKey}`, accept: 'application/json' }, signal: AbortSignal.timeout(QUERY_TIMEOUT_MS),
     })
-  } catch { return }
+  } catch (error) {
+    // 查询请求本身失败（超时、连不上）：此前这里静默返回，任务只会拖到超时。记一条日志，不含 Key。
+    if (latencyMs % 60_000 < 12_000) deps.warn?.(`video task ${row.id} upstream query failed: ${String((error as Error)?.message ?? error).slice(0, 200)}`)
+    return
+  }
   if (response.status === 404) return fail('upstream_lost', '上游找不到这个视频任务，已退回预扣，请重试')
   if (!response.ok) { deps.warn?.(`video query upstream error ${response.status} (${row.id})`); return }
   const json = await response.json().catch(() => undefined)
