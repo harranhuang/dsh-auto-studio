@@ -950,7 +950,7 @@ Git 规则：
 
 ### P3/P4/P5 前
 
-- 图像（P4 已提供，2026-12-01）：模型 `gpt-image-2-超分`，文生图 `/images/generations`，成本 0.01 元/张（上游标注可能不准，验收时核对），对客售价 0.015 元/张；图生图 `/images/edits` 尚未实现；视频（P5）仍待提供；
+- 图像（P4 已提供，2026-12-01）：模型 `gpt-image-2-超分`，文生图 `/images/generations`，成本 0.01 元/张（上游标注可能不准，验收时核对），对客售价 0.015 元/张；图生图 `/images/edits` 尚未实现；视频（P5 已提供，2026-12-02）：模型 `h3-video`，文生视频，480P 0.03 / 720P 0.05 / 960P 0.10 / 1080P 0.12 元/秒；图生视频留到后面；
 - P4.5（已提供，2026-12-01）：网关 `https://ai.tokence.co`，管家模型 `deepseek-v4.1-flash-1017`，管家、文本、图像、视频四个分组 Key（只进云端后台与本机未跟踪环境文件）；视频 H3 接口见网关文档页 `/docs?guide=h3`；
 - Tokence 图像与视频模型名；
 - 请求参数、异步任务查询和返回格式；
@@ -1039,7 +1039,7 @@ P4 完成证据（详见 [docs/10-p4-implementation-log.zh.md](./docs/10-p4-impl
 - 图生图 `/images/edits` 尚未实现，人物图和场景图不会作为参考图传给模型；
 - 留到 P7：上游账单核对真实成本、图片结果走 base64 轮询在慢线路上偏慢、失败记录清理、`/images/edits`。
 
-P5 范围见第 6 节。
+P5 验收记录见 [docs/12-p5-implementation-log.zh.md](./docs/12-p5-implementation-log.zh.md)。
 
 ---
 
