@@ -48,7 +48,7 @@ export function ModelsPage() {
             void query.refetch()
           } catch (error) { message.error((error as { message: string }).message) } finally { setSyncing(false) }
         }}>同步上游模型目录</Button>
-        <Typography.Text type="secondary">文本按每百万 Token 计价（缓存命中按普通输入计）；图像按张（P4 已启用，目前只有文生图）、视频按秒（P5 启用）。成本价选填，仅用于看毛利。</Typography.Text>
+        <Typography.Text type="secondary">文本按每百万 Token 计价（缓存命中按普通输入计）；图像按张（目前只有文生图）；视频按秒，并按分辨率分档（P5，目前只有文生视频）。成本价选填，仅用于看毛利。</Typography.Text>
       </Space>
       <Table loading={query.isLoading} rowKey="id" dataSource={models} pagination={false} columns={[
         { title: '模型 ID', dataIndex: 'id', render: value => <Typography.Text code>{value}</Typography.Text> },
@@ -60,7 +60,8 @@ export function ModelsPage() {
         {
           title: '售价', render: (_, row: any) => row.kind === 'text'
             ? <span>输入 {yuan(row.price_input_per_m_yuan)} / 输出 {yuan(row.price_output_per_m_yuan)} <Typography.Text type="secondary">每百万</Typography.Text></span>
-            : row.kind === 'image' ? `${yuan(row.price_per_image_yuan)} / 张` : `${yuan(row.price_per_second_yuan)} / 秒`,
+            : row.kind === 'image' ? `${yuan(row.price_per_image_yuan)} / 张`
+              : Object.keys(row.price_tiers_yuan ?? {}).length ? Object.entries(row.price_tiers_yuan as Record<string, string>).map(([resolution, value]) => `${resolution} ${yuan(value)}`).join(' / ') + ' 元每秒' : '未设分档价',
         },
         {
           title: '成本价', render: (_, row: any) => row.kind === 'text'
@@ -86,7 +87,14 @@ function ModelModal({ model, onClose, onSaved }: { model: any | null; onClose: (
         const values = await form.validateFields()
         const payload: Record<string, unknown> = { ...values }
         if (!creating && values.key_slot === undefined) payload.key_slot = ''
-        for (const key of Object.keys(payload)) if (key.endsWith('_yuan')) payload[key] = payload[key] === null || payload[key] === undefined ? '' : String(payload[key])
+        // 分档价：只提交填了价格的分辨率；整个对象为空时不提交，避免把已有分档清掉。
+        if (values.kind === 'video' || model?.kind === 'video') {
+          const tiers = Object.fromEntries(Object.entries((values.price_tiers_yuan ?? {}) as Record<string, unknown>)
+            .filter(([, value]) => value !== null && value !== undefined && value !== '').map(([resolution, value]) => [resolution, String(value)]))
+          if (Object.keys(tiers).length > 0 || creating) payload.price_tiers_yuan = tiers
+          else delete payload.price_tiers_yuan
+        } else delete payload.price_tiers_yuan
+        for (const key of Object.keys(payload)) if (key.endsWith('_yuan') && key !== 'price_tiers_yuan') payload[key] = payload[key] === null || payload[key] === undefined ? '' : String(payload[key])
         try {
           if (creating) await api('POST', '/models', payload)
           else await api('PATCH', `/models/${model.id}`, payload)
@@ -97,7 +105,8 @@ function ModelModal({ model, onClose, onSaved }: { model: any | null; onClose: (
       {model && (
         <Form form={form} layout="vertical" preserve={false} initialValues={{
           ...model,
-          ...Object.fromEntries(Object.entries(model).filter(([key]) => key.endsWith('_yuan')).map(([key, value]) => [key, value === null ? null : Number(value)])),
+          ...Object.fromEntries(Object.entries(model).filter(([key]) => key.endsWith('_yuan') && key !== 'price_tiers_yuan').map(([key, value]) => [key, value === null ? null : Number(value)])),
+          price_tiers_yuan: Object.fromEntries(Object.entries((model.price_tiers_yuan ?? {}) as Record<string, string>).map(([resolution, value]) => [resolution, Number(value)])),
         }}>
           <Row gutter={12}>
             <Col span={12}><Form.Item name="id" label="模型 ID（客户端使用）" rules={[{ required: true }]}><Input disabled={!creating} placeholder="gemini-3.8-flash" /></Form.Item></Col>
@@ -117,8 +126,11 @@ function ModelModal({ model, onClose, onSaved }: { model: any | null; onClose: (
               <Col span={12}><Form.Item name="cost_per_image_yuan" label="成本（选填）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
             </>}
             {kind === 'video' && <>
-              <Col span={12}><Form.Item name="price_per_second_yuan" label="售价（元 / 秒）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col span={12}><Form.Item name="cost_per_second_yuan" label="成本（选填）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
+              {['480P', '720P', '960P', '1080P'].map(resolution => (
+                <Col span={12} key={resolution}><Form.Item name={['price_tiers_yuan', resolution]} label={`售价：${resolution}（元 / 秒，留空表示不提供）`}><InputNumber min={0} precision={6} style={{ width: '100%' }} /></Form.Item></Col>
+              ))}
+              <Col span={24}><Typography.Text type="secondary">没有填价格的分辨率不能提交。管家按这里的分档价预扣，成功后按成片秒数结算，失败全额退回。</Typography.Text></Col>
+              <Col span={12}><Form.Item name="cost_per_second_yuan" label="成本（选填，元 / 秒）"><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
             </>}
             <Col span={12}><Form.Item name="key_slot" label="Key 槽位（留空按类型）"><Select allowClear options={SLOT_LABEL.map(([value, label]) => ({ value, label }))} /></Form.Item></Col>
             <Col span={24}><Form.Item name="usage_guide" label="给管家看的用法说明"><Input.TextArea rows={3} maxLength={2000} showCount placeholder="适合做什么、参数怎么传（例如图像尺寸 1024x1536）" /></Form.Item></Col>

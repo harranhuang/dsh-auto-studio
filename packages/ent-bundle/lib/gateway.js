@@ -15,6 +15,7 @@ import * as drama from './drama.js'
 import { atomicWrite } from './fs-atomic.js'
 import { ARTIFACTS as NOVEL_ARTIFACTS, readArtifact as readNovelArtifact, saveSceneCandidate } from './novel.js'
 import { getActiveProject, getProject, projectsRoot } from './projects.js'
+import { listVideoTasks, submitVideoTask } from './videos.js'
 
 /** 上游实测支持 1024x1536（2:3 竖图），图像默认用它。 */
 const IMAGE_SIZE = '1024x1536'
@@ -139,6 +140,7 @@ export async function gatewayRun(args) {
   if (!model) throw new Error(`model ${args.model || '(none)'} is not available; call ent_gateway_models first and pick an id from it`)
   const project = await resolveProject(args.projectId)
   const input = { ...args, prompt }
+  if (model.kind === 'video') return submitVideoTask({ project, model, args: input, client: cloud })
   return model.kind === 'image'
     ? runImageModel({ project, model, args: input, client: cloud })
     : runTextModel({ project, model, args: input, client: cloud })
@@ -149,8 +151,8 @@ const PROJECT_ID = { type: 'string', description: 'Project id (p-xxxxxxxx). Omit
 export const GATEWAY_TOOL_DEFS = [
   {
     name: 'ent_gateway_models',
-    description: 'List the models you may call through the cloud gateway: id, kind (text or image), price and a usage guide saying what each is good for and how to pass parameters. Call this before ent_gateway_run and choose from the list; prices are real money taken from the account balance.',
-    parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['text', 'image'], description: 'Only list this kind.' } } },
+    description: 'List the models you may call through the cloud gateway: id, kind (text, image or video), price and a usage guide saying what each is good for and how to pass parameters. Call this before ent_gateway_run and choose from the list; prices are real money taken from the account balance.',
+    parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['text', 'image', 'video'], description: 'Only list this kind.' } } },
     async execute(args) {
       const { models = [] } = await client().gatewayModels()
       return { models: models.filter(model => !args.kind || model.kind === args.kind) }
@@ -158,7 +160,7 @@ export const GATEWAY_TOOL_DEFS = [
   },
   {
     name: 'ent_gateway_run',
-    description: 'Call ONE model from ent_gateway_models and save the result in the project. Billed from the account balance, so call it only for what the user asked and never loop over many targets on your own. IMAGE model: write the full image prompt yourself from the storyboard, set assetKind (character, scene, keyframe or cover) and target (character id C01, scene id E001-S01 or shot id; omit for cover); the image goes straight into the asset library, linked to the target, and an existing image is refused unless the user asked for a new version (confirmRegenerate). TEXT model: write the instruction in prompt, optionally a system line, and name project artifacts in context so they are sent for you instead of pasted; the text is saved as a file, or as a pending novel scene candidate when candidateScene is given. Only the path, size, cost and a short preview come back, never the image or the full text. Failed calls are refunded.',
+    description: 'Call ONE model from ent_gateway_models and save the result in the project. Billed from the account balance, so call it only for what the user asked and never loop over many targets on your own. IMAGE model: write the full image prompt yourself from the storyboard, set assetKind (character, scene, keyframe or cover) and target (character id C01, scene id E001-S01 or shot id; omit for cover); the image goes straight into the asset library, linked to the target, and an existing image is refused unless the user asked for a new version (confirmRegenerate). TEXT model: write the instruction in prompt, optionally a system line, and name project artifacts in context so they are sent for you instead of pasted; the text is saved as a file, or as a pending novel scene candidate when candidateScene is given. Only the path, size, cost and a short preview come back, never the image or the full text. Failed calls are refunded. VIDEO model (text-to-video only; image-to-video is not implemented): write the full video prompt yourself from the storyboard and set target to the shot id; optionally duration (seconds), resolution (such as 480P or 720P) and ratio (such as 9:16). The call only submits the task and returns at once; generation takes a few minutes in the cloud. Never submit the same shot twice, and never resubmit after a failure or an unconfirmed submit on your own: tell the user and let them decide. Check progress with ent_gateway_tasks only when the user asks; finished videos are saved into the project and linked to the shot.',
     parameters: {
       type: 'object',
       properties: {
@@ -174,9 +176,22 @@ export const GATEWAY_TOOL_DEFS = [
         candidateScene: { type: 'integer', description: 'Text only, novel project from stage S4: save the result as a pending candidate of this scene number.' },
         fileName: { type: 'string', description: 'Text only: short file stem for the saved file.' },
         note: { type: 'string', description: 'Text only: one line describing what the candidate does.' },
+        duration: { type: 'integer', description: 'Video only: length in whole seconds, 1 to 15. Default 5.' },
+        resolution: { type: 'string', description: 'Video only: such as 480P or 720P (must be one the model offers). Default 720P.' },
+        ratio: { type: 'string', description: 'Video only: such as 9:16 (default, portrait) or 16:9.' },
       },
       required: ['model', 'prompt'],
     },
     async execute(args) { return gatewayRun(args) },
+  },
+  {
+    name: 'ent_gateway_tasks',
+    description: 'List the video tasks of the project with status (submitting, running, ready, succeeded, failed), shot, duration, cost, saved file path and failure reason. Each call asks the cloud once and saves finished videos into the project. It costs nothing, but generation takes minutes: call it only when the user asks about progress, never in a loop. A failed task is refunded; do not resubmit it unless the user asks.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID, shot: { type: 'string', description: 'Only tasks of this shot id.' } } },
+    async execute(args) {
+      const project = await resolveProject(args.projectId)
+      if (project.type !== 'drama') throw new Error('video tasks belong to a drama project; the active project is not a drama project')
+      return { tasks: await listVideoTasks({ projectId: project.id, shot: args.shot }) }
+    },
   },
 ]

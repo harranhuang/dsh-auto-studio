@@ -44,6 +44,12 @@ export function OverviewPage() {
         <Col xs={12} md={6}><Card><Statistic title="24 小时图片成本（估）" value={`¥${data.images24h.costYuan}`} /></Card></Col>
       </Row>
       <Row gutter={[16, 16]}>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时视频（秒 / 调用）" value={`${data.videos24h.seconds} / ${data.videos24h.calls}`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="视频成功率 · 进行中" value={`${data.videos24h.successRate === null ? '—' : `${(data.videos24h.successRate * 100).toFixed(1)}%`} · ${data.videos24h.running}`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时视频扣费" value={`¥${data.videos24h.chargedYuan}`} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时视频成本（估）" value={`¥${data.videos24h.costYuan}`} /></Card></Col>
+      </Row>
+      <Row gutter={[16, 16]}>
         <Col xs={24} md={12}>
           <Card title="客户端版本分布（30 天内活跃设备）">
             <Table size="small" pagination={false} rowKey="version" dataSource={data.versions}

@@ -8,6 +8,7 @@
  */
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 
@@ -22,6 +23,8 @@ import { MAX_IMAGE_PROMPT_CHARS, isImageSize, runImage } from './image-runner.ts
 import { Catalog } from './catalog.ts'
 import { MAX_GATEWAY_INPUT_CHARS, listGatewayModels, resolveGatewayModel, runGateway } from './gateway-runner.ts'
 import { SkillJobs } from './skill-jobs.ts'
+import { type VideoTaskRow, findVideoTask, submitVideo, videoTaskView } from './video-runner.ts'
+import { advanceVideoTask, openVideoContent } from './video-tasks.ts'
 import { MAX_INPUT_CHARS, SkillLibrary, isSkillStage, runSkill } from './skill-runner.ts'
 import { ALL_SKILL_IDS, catalogWith } from './skills.ts'
 
@@ -346,7 +349,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
    */
   app.get('/v1/client/gateway/models', async (request) => {
     await proxyAuth(request)
-    return { models: (await listGatewayModels(billing)).map(model => ({ ...publicModel(model), usageGuide: model.usage_guide })) }
+    const videos = (await billing.listModels({ enabledOnly: true, kind: 'video' })).filter(model => model.key_slot !== 'steward')
+    return { models: [...(await listGatewayModels(billing)), ...videos].map(model => ({ ...publicModel(model), usageGuide: model.usage_guide })) }
   })
 
   app.post('/v1/client/gateway/jobs', async (request, reply) => {
@@ -383,6 +387,59 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const job = gatewayJobs.get(auth.account.id, request.params.id)
     if (!job) throw new HttpError(404, 'job_not_found', '任务不存在或已过期，请重新发起')
     return reply.header('cache-control', 'no-store').send(job)
+  })
+
+  /**
+   * 视频任务（P5）：任务落库，重启不丢；同一幂等键重复提交返回原任务、不再扣费；
+   * 成片由云端用同一把 Key 取回并流式交给客户端，客户端看不到上游地址和 Key。
+   */
+  const MAX_ACTIVE_VIDEO_TASKS = 3
+  const videoDeps = () => ({ db, billing, upstream, fetch: upstreamFetch, warn: (message: string) => app.log.warn(message) })
+
+  app.post('/v1/client/video/tasks', async (request, reply) => {
+    const auth = await proxyAuth(request)
+    const input = body<{ model?: string; prompt?: string; duration?: number; resolution?: string; ratio?: string; idempotencyKey?: string }>(request)
+    const model = await billing.model(String(input.model ?? ''))
+    if (!model || model.kind !== 'video' || !model.enabled || model.key_slot === 'steward') throw new HttpError(404, 'model_unavailable', '模型不可用，请先查看可用模型列表')
+    const idempotencyKey = String(input.idempotencyKey ?? '')
+    const known = (await db.query('SELECT 1 FROM video_tasks WHERE account_id = $1 AND idempotency_key = $2', [auth.account.id, idempotencyKey])).rowCount > 0
+    if (!known) {
+      const active = Number((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM video_tasks WHERE account_id = $1 AND status IN ('submitting', 'running')`, [auth.account.id])).rows[0]?.n ?? 0)
+      if (active >= MAX_ACTIVE_VIDEO_TASKS) throw new HttpError(429, 'too_many_runs', '已有视频任务在生成中，请等它们完成后再提交')
+    }
+    const view = await submitVideo(videoDeps(), { accountId: auth.account.id, deviceId: auth.deviceId }, model, {
+      prompt: String(input.prompt ?? ''), duration: input.duration === undefined ? 5 : Number(input.duration),
+      resolution: String(input.resolution ?? '720P'), ratio: String(input.ratio ?? '9:16'), idempotencyKey,
+      appVersion: String(request.headers['x-chengguo-app-version'] ?? ''),
+    })
+    return reply.status(view.replayed ? 200 : 202).send(view)
+  })
+
+  app.get('/v1/client/video/tasks', async (request, reply) => {
+    const auth = await clientAuth(request)
+    const rows = (await db.query<VideoTaskRow>('SELECT * FROM video_tasks WHERE account_id = $1 ORDER BY created_at DESC LIMIT 50', [auth.account.id])).rows
+    for (const row of rows) void advanceVideoTask(videoDeps(), row).catch(() => {})
+    return reply.header('cache-control', 'no-store').send({ tasks: rows.map(videoTaskView) })
+  })
+
+  app.get<{ Params: { id: string } }>('/v1/client/video/tasks/:id', async (request, reply) => {
+    const auth = await clientAuth(request)
+    let row = await findVideoTask(db, auth.account.id, request.params.id)
+    if (!row) throw new HttpError(404, 'task_not_found', '任务不存在')
+    await advanceVideoTask(videoDeps(), row).catch(() => {})
+    row = (await findVideoTask(db, auth.account.id, request.params.id)) ?? row
+    return reply.header('cache-control', 'no-store').send(videoTaskView(row))
+  })
+
+  app.get<{ Params: { id: string } }>('/v1/client/video/tasks/:id/content', async (request, reply) => {
+    const auth = await clientAuth(request)
+    const row = await findVideoTask(db, auth.account.id, request.params.id)
+    if (!row) throw new HttpError(404, 'task_not_found', '任务不存在')
+    const fetched = await openVideoContent(videoDeps(), row)
+    const length = fetched.headers.get('content-length')
+    reply.header('content-type', fetched.headers.get('content-type') ?? 'video/mp4').header('cache-control', 'no-store')
+    if (length) reply.header('content-length', length)
+    return reply.send(Readable.fromWeb(fetched.body as never))
   })
 
   /* ---------------------------------------------------------------- 管理员 */
@@ -429,6 +486,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
               COALESCE(sum(units) FILTER (WHERE status = 'succeeded'), 0)::int AS units
          FROM usage_events WHERE created_at > now() - interval '24 hours' AND status <> 'pending' AND kind = 'image'`,
     )).rows[0]!
+    const videos = (await db.query<{ calls: number; ok: number; charged: number; cost: number; seconds: number }>(
+      `SELECT count(*)::int AS calls, count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
+              COALESCE(sum(charged_amount), 0)::bigint AS charged, COALESCE(sum(cost_amount), 0)::bigint AS cost,
+              COALESCE(sum(units) FILTER (WHERE status = 'succeeded'), 0)::int AS seconds
+         FROM usage_events WHERE created_at > now() - interval '24 hours' AND status <> 'pending' AND kind = 'video'`,
+    )).rows[0]!
+    const videoTasks = (await db.query<{ running: number }>(
+      `SELECT count(*) FILTER (WHERE status IN ('submitting', 'running'))::int AS running FROM video_tasks`,
+    )).rows[0]!
     const versions = (await db.query<{ app_version: string; n: number }>(
       `SELECT app_version, count(*)::int AS n FROM devices WHERE last_seen_at > now() - interval '30 days' GROUP BY 1 ORDER BY 2 DESC LIMIT 10`,
     )).rows
@@ -457,6 +523,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         calls: images.calls, images: Number(images.units), failed: images.calls - images.ok,
         successRate: images.calls ? Number((images.ok / images.calls).toFixed(4)) : null,
         chargedYuan: microToYuan(Number(images.charged)), costYuan: microToYuan(Number(images.cost)),
+      },
+      videos24h: {
+        calls: videos.calls, seconds: Number(videos.seconds), failed: videos.calls - videos.ok, running: videoTasks.running,
+        successRate: videos.calls ? Number((videos.ok / videos.calls).toFixed(4)) : null,
+        chargedYuan: microToYuan(Number(videos.charged)), costYuan: microToYuan(Number(videos.cost)),
       },
       balanceTotalYuan: microToYuan(await one('SELECT COALESCE(sum(balance), 0)::bigint FROM accounts')),
       versions: versions.map(row => ({ version: row.app_version || '未知', devices: row.n })),
@@ -592,11 +663,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     try {
       await db.query(
         `INSERT INTO models (id, display_name, kind, upstream_model, enabled, context_window, max_output_tokens, price_input_per_m, price_output_per_m,
-                             price_per_image, price_per_second, cost_input_per_m, cost_output_per_m, cost_per_image, cost_per_second, sort_order, key_slot, usage_guide)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+                             price_per_image, price_per_second, cost_input_per_m, cost_output_per_m, cost_per_image, cost_per_second, sort_order, key_slot, usage_guide, price_tiers)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb)`,
         [id, values.display_name, values.kind, values.upstream_model, values.enabled, values.context_window, values.max_output_tokens,
           values.price_input_per_m, values.price_output_per_m, values.price_per_image, values.price_per_second,
-          values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? ''],
+          values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? '', JSON.stringify(values.price_tiers ?? {})],
       )
     } catch (error) {
       if (/unique|duplicate/i.test(String((error as Error).message)) || (error as { code?: string }).code === '23505') throw new HttpError(409, 'exists', '模型 ID 已存在')
@@ -615,11 +686,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await db.query(
       `UPDATE models SET display_name = $2, kind = $3, upstream_model = $4, enabled = $5, context_window = $6, max_output_tokens = $7,
               price_input_per_m = $8, price_output_per_m = $9, price_per_image = $10, price_per_second = $11,
-              cost_input_per_m = $12, cost_output_per_m = $13, cost_per_image = $14, cost_per_second = $15, sort_order = $16, key_slot = $17, usage_guide = $18, updated_at = now()
+              cost_input_per_m = $12, cost_output_per_m = $13, cost_per_image = $14, cost_per_second = $15, sort_order = $16, key_slot = $17, usage_guide = $18, price_tiers = $19::jsonb, updated_at = now()
         WHERE id = $1`,
       [id, values.display_name, values.kind, values.upstream_model, values.enabled, values.context_window, values.max_output_tokens,
         values.price_input_per_m, values.price_output_per_m, values.price_per_image, values.price_per_second,
-        values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? ''],
+        values.cost_input_per_m, values.cost_output_per_m, values.cost_per_image, values.cost_per_second, values.sort_order, values.key_slot ?? null, values.usage_guide ?? '', JSON.stringify(values.price_tiers ?? {})],
     )
     await log(request, admin, 'model.update', id, input)
     return adminModel((await billing.model(id))!)
@@ -779,7 +850,8 @@ function publicModel(model: ModelRow) {
     id: model.id, name: model.display_name, kind: model.kind, contextWindow: model.context_window, maxOutputTokens: model.max_output_tokens,
     price: model.kind === 'text'
       ? { inputPerMillionYuan: microToYuan(model.price_input_per_m), outputPerMillionYuan: microToYuan(model.price_output_per_m) }
-      : model.kind === 'image' ? { perImageYuan: microToYuan(model.price_per_image) } : { perSecondYuan: microToYuan(model.price_per_second) },
+      : model.kind === 'image' ? { perImageYuan: microToYuan(model.price_per_image) }
+        : { perSecondYuanByResolution: Object.fromEntries(Object.entries(model.price_tiers ?? {}).map(([resolution, micro]) => [resolution, microToYuan(Number(micro))])) },
   }
 }
 
@@ -791,6 +863,7 @@ function adminModel(model: ModelRow) {
     price_per_image_yuan: yuan(model.price_per_image), price_per_second_yuan: yuan(model.price_per_second),
     cost_input_per_m_yuan: yuan(model.cost_input_per_m), cost_output_per_m_yuan: yuan(model.cost_output_per_m),
     cost_per_image_yuan: yuan(model.cost_per_image), cost_per_second_yuan: yuan(model.cost_per_second),
+    price_tiers_yuan: Object.fromEntries(Object.entries(model.price_tiers ?? {}).map(([resolution, micro]) => [resolution, microToYuan(Number(micro))])),
   }
 }
 
@@ -829,6 +902,18 @@ function modelValues(input: Record<string, unknown>, creating: boolean): Partial
     if (raw === undefined) continue
     out[key] = raw === '' || raw === null ? null : yuanToMicro(raw)
   }
+  if (input.price_tiers_yuan !== undefined) {
+    const raw = input.price_tiers_yuan
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new HttpError(400, 'invalid_tiers', '分辨率分档价应为 { 480P: 元每秒 } 这样的对象')
+    const tiers: Record<string, number> = {}
+    for (const [resolution, yuan] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^[0-9]{3,4}P$/.test(resolution)) throw new HttpError(400, 'invalid_resolution', '分档的键应为 480P、720P 这样的写法')
+      const micro = yuanToMicro(yuan)
+      if (micro <= 0) throw new HttpError(400, 'invalid_amount', '分档价必须大于 0')
+      tiers[resolution] = micro
+    }
+    out.price_tiers = tiers
+  }
   if (creating) {
     if (!out.display_name) throw new HttpError(400, 'invalid_name', '请填写显示名称')
     if (!out.upstream_model) throw new HttpError(400, 'invalid_upstream', '请填写上游模型名')
@@ -836,7 +921,7 @@ function modelValues(input: Record<string, unknown>, creating: boolean): Partial
       kind: 'text', enabled: true, context_window: 1_000_000, max_output_tokens: 32_768, sort_order: 0,
       price_input_per_m: 0, price_output_per_m: 0, price_per_image: 0, price_per_second: 0,
       cost_input_per_m: null, cost_output_per_m: null, cost_per_image: null, cost_per_second: null,
-      key_slot: null, usage_guide: '',
+      key_slot: null, usage_guide: '', price_tiers: {},
       ...out,
     } as never
   }

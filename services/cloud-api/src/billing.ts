@@ -36,6 +36,8 @@ export interface ModelRow {
   usage_guide: string
   /** 价格由上游公开价目表自动同步（后台不应手改）。 */
   price_synced: boolean
+  /** 视频按分辨率分档的单价（微元每秒），键如 480P、720P；没有对应档位时视频无法提交。 */
+  price_tiers: Record<string, number>
 }
 
 export interface TextUsage { inputTokens: number; outputTokens: number; cachedTokens: number }
@@ -49,6 +51,12 @@ export function textCharge(model: Pick<ModelRow, 'price_input_per_m' | 'price_ou
 export function textCost(model: Pick<ModelRow, 'cost_input_per_m' | 'cost_output_per_m'>, usage: Pick<TextUsage, 'inputTokens' | 'outputTokens'>): number | null {
   if (model.cost_input_per_m === null && model.cost_output_per_m === null) return null
   return Math.ceil((usage.inputTokens * (model.cost_input_per_m ?? 0) + usage.outputTokens * (model.cost_output_per_m ?? 0)) / 1_000_000)
+}
+
+/** 视频某个分辨率的单价（微元每秒）。没有录入该档位、或不是正整数时返回 undefined，调用方必须拒绝提交，不能退回默认价。 */
+export function videoUnitPrice(model: Pick<ModelRow, 'price_tiers'>, resolution: string): number | undefined {
+  const value = model.price_tiers?.[resolution]
+  return Number.isSafeInteger(value) && (value as number) > 0 ? value : undefined
 }
 
 /** 元（字符串或数字，最多 6 位小数）→ 微元。 */
@@ -159,9 +167,10 @@ export class Billing {
    * 固定价结算（图像按张、视频按秒）：实际费用 = 单价 × 数量。多扣的预扣退回，不足时最多补扣到余额为 0。
    * units 写入 usage_events.units，成本价未填时 cost_amount 为空。
    */
-  async settleFixed(usageId: string, input: { model: ModelRow; units: number; latencyMs: number }): Promise<{ charged: number }> {
+  async settleFixed(usageId: string, input: { model: ModelRow; units: number; latencyMs: number; unitPrice?: number }): Promise<{ charged: number }> {
     const { model, units } = input
-    const price = model.kind === 'video' ? model.price_per_second : model.price_per_image
+    // 视频按分辨率分档时由调用方传入本次的单价；不传则沿用模型的单一单价（图像按张）。
+    const price = input.unitPrice ?? (model.kind === 'video' ? model.price_per_second : model.price_per_image)
     const unitCost = model.kind === 'video' ? model.cost_per_second : model.cost_per_image
     return this.db.tx(async (tx) => {
       const row = (await tx.query<{ account_id: string; hold_amount: number; status: string }>('SELECT * FROM usage_events WHERE id = $1 FOR UPDATE', [usageId])).rows[0]
@@ -200,7 +209,8 @@ export class Billing {
   /** 进程重启时遗留的 pending 记录（例如连接中断后进程退出）：全部退回。 */
   async releaseStale(olderThanMinutes = 30): Promise<number> {
     const stale = (await this.db.query<{ id: string }>(
-      `SELECT id FROM usage_events WHERE status = 'pending' AND created_at < now() - make_interval(mins => $1::int)`, [olderThanMinutes],
+      `SELECT id FROM usage_events WHERE status = 'pending' AND created_at < now() - make_interval(mins => $1::int)
+         AND id NOT IN (SELECT usage_id FROM video_tasks WHERE status = 'running')`, [olderThanMinutes],
     )).rows
     for (const row of stale) await this.release(row.id, { errorCode: 'stale_hold', latencyMs: 0 })
     return stale.length

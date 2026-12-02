@@ -8,6 +8,8 @@ import { shotAssets } from './drama-images.js'
 import * as drama from './drama.js'
 import { runDramaSkill } from './drama-skills.js'
 import { getProject } from './projects.js'
+import { listVideos, readVideoFile } from './video-store.js'
+import { refreshVideos } from './videos.js'
 
 const ok = body => ({ status: 200, body: { ok: true, ...body } })
 
@@ -89,6 +91,16 @@ export async function dramaRoute({ route, parts, url, projectId, readBody, appro
       // 采纳、拒绝只在工作台提供（Agent 没有这个入口）。
       const body = await readBody()
       return ok({ asset: await setAssetStatus({ projectId, id: parts[3], status: body.status }) })
+    }
+    case 'GET /projects/:/videos': {
+      // 先向云端推进一次（完成的成片在这里收回项目）；云端不可用时照常返回本机已有的记录。
+      await refreshVideos({ projectId }).catch(() => {})
+      const q = name => url.searchParams.get(name) ?? undefined
+      return ok({ videos: await listVideos({ projectId, shot: q('shot'), scene: q('scene'), status: q('status') }) })
+    }
+    case 'GET /projects/:/videos/:/file': {
+      const { record, buffer } = await readVideoFile({ projectId, id: parts[3] })
+      return { status: 200, binary: { mime: record.mime || 'video/mp4', buffer } }
     }
     case 'GET /projects/:/shots/:/assets':
       return ok(await shotAssets({ projectId, shot: parts[3] }))

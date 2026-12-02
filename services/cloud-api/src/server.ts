@@ -10,6 +10,7 @@ import { openDatabase } from './db.ts'
 import { Admins, Attempts } from './admin.ts'
 import { Catalog } from './catalog.ts'
 import { Upstream } from './proxy.ts'
+import { advanceAllVideoTasks, failInterruptedVideoTasks } from './video-tasks.ts'
 import { TokenSigner } from './security.ts'
 
 const config = loadConfig()
@@ -39,9 +40,12 @@ const attempts = new Attempts(db)
 const catalog = new Catalog(db, new Upstream(db, config.secretKey), fetch)
 const released = await billing.releaseStale(0)
 if (released) app.log.warn({ released }, 'released stale holds left by a previous process')
+// 提交到一半就退出的视频任务拿不到上游任务号，预扣已由上一行退回，这里把任务标为失败。
+await failInterruptedVideoTasks(db, 0)
 
 const timer = setInterval(() => {
   billing.releaseStale(30).catch(error => app.log.error({ err: error }, 'releaseStale failed'))
+  failInterruptedVideoTasks(db, 30).catch(error => app.log.error({ err: error }, 'failInterruptedVideoTasks failed'))
   attempts.prune().catch(error => app.log.error({ err: error }, 'prune failed'))
 }, 10 * 60 * 1000)
 timer.unref()
@@ -51,6 +55,16 @@ const catalogTimer = setInterval(() => {
   catalog.sync().catch(error => app.log.warn({ err: error }, 'catalog sync failed'))
 }, 60 * 60 * 1000)
 catalogTimer.unref()
+
+// P5：每 10 秒推进一次未结束的视频任务（进程重启后从库里接着查）。
+const videoDeps = { db, billing, upstream: new Upstream(db, config.secretKey), fetch, warn: (message: string) => app.log.warn(message) }
+let advancingVideos = false
+const videoTimer = setInterval(() => {
+  if (advancingVideos) return
+  advancingVideos = true
+  advanceAllVideoTasks(videoDeps).catch(error => app.log.warn({ err: error }, 'video advance failed')).finally(() => { advancingVideos = false })
+}, 10_000)
+videoTimer.unref()
 
 await app.listen({ host: config.host, port: config.port })
 

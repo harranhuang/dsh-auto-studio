@@ -344,7 +344,7 @@ try {
   await rejects(() => draw({ prompt: '图', assetKind: 'character', target: 'C99' }), /not found/, 'unknown character')
   for (const required of ['ent_drama_assets_list', 'ent_drama_shot_assets']) assert.ok(DRAMA_TOOL_DEFS.some(tool => tool.name === required), `${required} missing`)
   assert.ok(!DRAMA_TOOL_DEFS.some(tool => tool.name === 'ent_drama_image_generate'), 'the old fixed image tool is retired')
-  assert.deepEqual(gateway.GATEWAY_TOOL_DEFS.map(tool => tool.name), ['ent_gateway_models', 'ent_gateway_run'])
+  assert.deepEqual(gateway.GATEWAY_TOOL_DEFS.map(tool => tool.name), ['ent_gateway_models', 'ent_gateway_run', 'ent_gateway_tasks'])
   assert.ok(![...DRAMA_TOOL_DEFS, ...gateway.GATEWAY_TOOL_DEFS].some(tool => /adopt|reject|delete_asset|asset_delete/.test(tool.name)), 'adopting or rejecting images is for the user only')
   const listed = await gateway.GATEWAY_TOOL_DEFS[0].execute({ kind: 'image' })
   assert.deepEqual(listed.models.map(model => model.id), ['img-model'], 'the catalog tool can filter by kind')
@@ -363,6 +363,124 @@ try {
   setCloudClient(undefined)
   await rejects(() => draw({ prompt: '图', assetKind: 'character', target: 'C01', confirmRegenerate: true }), /cloud client is not available/, 'needs the cloud client')
   ok('gateway tools: steward-chosen model, naming and disk, links and filters, duplicate guard, failure records, text saved as file, storyboard and gates untouched, user-only adopt/reject')
+
+  // 10) 视频任务（P5）：假云端。提交落本机记录并带幂等键，网络中断后用同一个键补提交，成片取回落盘并关联镜头，失败不留成片，非法请求在请求云端之前被拒绝
+  const videos = await lib('videos.js')
+  const vstore = await lib('video-store.js')
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const MP4 = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 9, 9, 9, 9])
+  const submits = []
+  const taskKeys = new Map()
+  let netDown = false
+  let upstreamState = 'running'
+  const rates = { '480P': 0.03, '720P': 0.05 }
+  const videoCatalog = [{ id: 'vid-model', kind: 'video', name: '视频', price: { perSecondYuanByResolution: { '480P': '0.03', '720P': '0.05' } } }]
+  setCloudClient({
+    snapshot: () => ({ locked: false }),
+    gatewayModels: async () => ({ models: videoCatalog }),
+    runGateway: async () => { throw new Error('video must not go through runGateway') },
+    submitVideo: async args => {
+      submits.push(args)
+      if (netDown) throw Object.assign(new Error('unreachable'), { status: 0 })
+      if (!taskKeys.has(args.idempotencyKey)) taskKeys.set(args.idempotencyKey, `vid_${taskKeys.size + 1}`)
+      return { taskId: taskKeys.get(args.idempotencyKey), status: 'running', holdYuan: String(Number((rates[args.resolution] * args.duration).toFixed(6))) }
+    },
+    videoTask: async taskId => ({ taskId, status: upstreamState, chargedYuan: '0.25', error: upstreamState === 'failed' ? { code: 'upstream_failed', message: '生成失败' } : null }),
+    downloadVideo: async (taskId, dest) => { await mkdir(path.dirname(dest), { recursive: true }); await writeFile(dest, MP4) },
+  })
+  const vrun = args => gateway.gatewayRun({ projectId: pid, model: 'vid-model', ...args })
+  const vshots = (await drama.readStoryboard(pid)).shots
+  const [shotA, shotB, shotC] = vshots
+
+  // 默认参数、提交只返回摘要
+  const sub = await vrun({ prompt: '日出时分的海面', target: shotA.id })
+  assert.equal(sub.kind, 'video')
+  assert.equal(sub.status, 'running')
+  assert.equal(sub.estimatedYuan, '0.25', '720P x 5 s at the catalog rate')
+  assert.equal(sub.name, `${shotA.id}-视频-001`)
+  assert.equal(sub.file, null, 'nothing is on disk until the cloud finishes')
+  assert.ok(!('prompt' in sub) && !JSON.stringify(sub).includes('日出时分'), 'the steward does not get the prompt back')
+  assert.equal(submits[0].duration, 5)
+  assert.equal(submits[0].resolution, '720P')
+  assert.equal(submits[0].ratio, '9:16', 'portrait is the default')
+  assert.ok(String(submits[0].idempotencyKey).startsWith('ent-'), 'every submit carries an idempotency key')
+
+  // 同一镜头已有视频：必须确认；非法请求在请求云端之前被拒绝
+  const sentBefore = submits.length
+  await rejects(() => vrun({ prompt: '再来一条', target: shotA.id }), /already has a video/, 'no silent regenerate')
+  await rejects(() => vrun({ prompt: '图', target: shotB.id, resolution: '1080P' }), /not offered/, 'a resolution the model does not price')
+  await rejects(() => vrun({ prompt: '图', target: shotB.id, duration: 99 }), /duration must be/, 'duration out of range')
+  await rejects(() => vrun({ prompt: '图', target: shotB.id, ratio: 'wide' }), /ratio must look like/, 'bad ratio')
+  await rejects(() => vrun({ prompt: '图', target: 'E001-S99-SH999' }), /not found/, 'unknown shot')
+  await rejects(() => gateway.gatewayRun({ projectId: empty.project.id, model: 'vid-model', prompt: '图', target: 'E001-S01-SH001' }), /from stage D3/, 'videos need D3')
+  assert.equal(submits.length, sentBefore, 'refused requests must not reach the cloud')
+
+  // 云端还在生成：保持进行中；完成后成片取回项目，关联到镜头
+  let vlist = await videos.listVideoTasks({ projectId: pid })
+  assert.equal(vlist[0].status, 'running')
+  upstreamState = 'succeeded'
+  vlist = await videos.listVideoTasks({ projectId: pid })
+  const done = vlist.find(item => item.shot === shotA.id)
+  assert.equal(done.status, 'succeeded')
+  assert.equal(done.chargedYuan, '0.25')
+  assert.ok(done.file.endsWith(`${shotA.id}-视频-001.mp4`))
+  assert.ok((await readFile(done.file)).equals(MP4), 'the video bytes must land on disk')
+  const stored = await vstore.listVideos({ projectId: pid, shot: shotA.id })
+  assert.equal(stored.length, 1)
+  assert.equal(stored[0].scene, shotA.scene_id)
+  assert.ok(!('prompt' in stored[0]) && !('idempotency_key' in stored[0]), 'the public view has neither prompt nor idempotency key')
+  assert.ok(stored[0].prompt_excerpt.includes('日出'))
+  assert.ok((await vstore.readVideoFile({ projectId: pid, id: stored[0].id })).buffer.equals(MP4))
+
+  // 网络中断：结果未知，记录保留，补提交用同一个幂等键，云端只会建一个任务
+  upstreamState = 'running'
+  netDown = true
+  await rejects(() => vrun({ prompt: '夜景海面', target: shotB.id, resolution: '480P' }), /unconfirmed/, 'an unknown submit result is reported as unconfirmed')
+  assert.equal((await vstore.listVideos({ projectId: pid, shot: shotB.id }))[0].status, 'submitting')
+  await rejects(() => vrun({ prompt: '夜景海面', target: shotB.id, resolution: '480P' }), /already has a video/, 'an unconfirmed submit also blocks a blind resubmit')
+  await videos.listVideoTasks({ projectId: pid })
+  assert.equal((await vstore.listVideos({ projectId: pid, shot: shotB.id }))[0].status, 'submitting', 'still unconfirmed while the network is down')
+  netDown = false
+  await videos.listVideoTasks({ projectId: pid })
+  assert.equal((await vstore.listVideos({ projectId: pid, shot: shotB.id }))[0].status, 'running')
+  const keys = new Set(submits.filter(item => item.prompt === '夜景海面').map(item => item.idempotencyKey))
+  assert.equal(keys.size, 1, 'every retry reuses the same idempotency key')
+  assert.equal(taskKeys.size, 2, 'the cloud created one task per shot, not one per attempt')
+  upstreamState = 'succeeded'
+  await videos.listVideoTasks({ projectId: pid })
+  assert.equal((await vstore.listVideos({ projectId: pid, shot: shotB.id }))[0].status, 'succeeded')
+
+  // 云端判失败：不留成片，记录失败原因，失败的不挡重新提交
+  upstreamState = 'running'
+  await vrun({ prompt: '雨夜', target: shotC.id, resolution: '480P' })
+  upstreamState = 'failed'
+  const failedList = await videos.listVideoTasks({ projectId: pid })
+  const failedTask = failedList.find(item => item.shot === shotC.id)
+  assert.equal(failedTask.status, 'failed')
+  assert.equal(failedTask.file, null)
+  assert.equal(failedTask.chargedYuan, '0')
+  assert.ok(failedTask.error.includes('生成失败'))
+  upstreamState = 'running'
+  const retry = await vrun({ prompt: '雨夜', target: shotC.id, resolution: '480P' })
+  assert.equal(retry.name, `${shotC.id}-视频-002`, 'a failed record does not block a retry')
+
+  // 用户明确要新版本：带确认才重新提交
+  const regen = await vrun({ prompt: '日出，换个机位', target: shotA.id, confirmRegenerate: true })
+  assert.equal(regen.name, `${shotA.id}-视频-002`)
+
+  // 工具：任务查询只给摘要，目录可按视频筛选，分镜与门禁不动
+  const tasksTool = gateway.GATEWAY_TOOL_DEFS.find(tool => tool.name === 'ent_gateway_tasks')
+  const taskReport = await tasksTool.execute({ projectId: pid, shot: shotA.id })
+  assert.equal(taskReport.tasks.length, 2)
+  assert.ok(!JSON.stringify(taskReport).includes('日出'), 'task summaries carry no prompt')
+  const videoModels = await gateway.GATEWAY_TOOL_DEFS[0].execute({ kind: 'video' })
+  assert.deepEqual(videoModels.models.map(model => model.id), ['vid-model'])
+  assert.equal(await readFile(sbFile, 'utf8'), sbBefore, 'generating videos must not touch storyboard.json')
+  assert.equal(JSON.stringify((await drama.readState(pid)).gates), gatesBefore, 'generating videos must not revoke any gate')
+
+  setCloudClient(undefined)
+  await rejects(() => vrun({ prompt: '图', target: shotB.id, confirmRegenerate: true }), /cloud client is not available/, 'needs the cloud client')
+  ok('video tasks: defaults and estimate, local record with idempotency key, duplicate guard, refused before the cloud, network drop retried with the same key, download to disk and link to the shot, failures leave no file, no prompt back to the steward, storyboard and gates untouched')
 
   console.log('drama checks passed')
 } finally {

@@ -12,9 +12,12 @@
  * 设备标识：机器信息的 SHA-256（不含任何硬件明文），首次生成后保存在 $DSH_HOME。
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createWriteStream } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { hostname, platform, userInfo } from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 import { CLOUD_CONTRACT } from '../product.js'
 
@@ -29,6 +32,8 @@ const SKILL_POLL_MS = 3 * 1000
 const SKILL_JOB_MAX_MS = 6 * 60 * 1000
 /** 轮询时连续连不上云端的容忍次数；任何一次成功都会清零。 */
 const SKILL_POLL_MAX_UNREACHABLE = 20
+/** 成片下载（P5）：云端代为取回后流式交给客户端，几十 MB 的文件在慢线路上也要给足时间。 */
+const VIDEO_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000
 
 /** 云端地址：发行版固定为产品域名；开发时可用 CHENGGUO_CLOUD_BASE_URL 指向本机。 */
 export function cloudBaseUrl() {
@@ -193,7 +198,7 @@ export class CloudClient {
     }
   }
 
-  /** 网关模型目录（P4.5）：云端列出可用的文本与图像模型、价格和用法说明，管家据此选模型。 */
+  /** 网关模型目录（P4.5）：云端列出可用的文本、图像与视频模型、价格和用法说明，管家据此选模型。 */
   async gatewayModels() {
     return this.request('GET', '/v1/client/gateway/models', undefined, await this.requireAccess())
   }
@@ -207,6 +212,57 @@ export class CloudClient {
       return await this.runJob('/v1/client/gateway/jobs', { model, prompt, ...(system ? { system } : {}), ...(context ? { context } : {}), ...(size ? { size } : {}) }, { pollTimeoutMs: 120_000 })
     } finally {
       this.refreshBalance()
+    }
+  }
+
+  /**
+   * 视频任务（P5）：提交后云端落库并在后台生成，这里只提交、查询和取回成片。
+   * 同一个 idempotencyKey 重复提交返回原任务、不再扣费，所以网络中断后可以安全补提交。
+   */
+  async submitVideo({ model, prompt, duration, resolution, ratio, idempotencyKey }) {
+    try {
+      return await this.request('POST', '/v1/client/video/tasks', { model, prompt, duration, resolution, ratio, idempotencyKey }, await this.requireAccess(), 60_000)
+    } finally {
+      this.refreshBalance()
+    }
+  }
+
+  async videoTask(taskId) {
+    const view = await this.request('GET', `/v1/client/video/tasks/${encodeURIComponent(taskId)}`, undefined, await this.requireAccess())
+    // 任务结束时云端已经结算或退款：立刻刷新余额。
+    if (view?.status === 'succeeded' || view?.status === 'failed') this.refreshBalance()
+    return view
+  }
+
+  async videoTasks() {
+    return this.request('GET', '/v1/client/video/tasks', undefined, await this.requireAccess())
+  }
+
+  /** 取回成片并流式写到 dest（先写 .part 再改名，中断不留半个文件）。云端代为下载，这里看不到上游地址和 Key。 */
+  async downloadVideo(taskId, dest) {
+    const access = await this.requireAccess()
+    let response
+    try {
+      response = await fetch(`${cloudBaseUrl()}/v1/client/video/tasks/${encodeURIComponent(taskId)}/content`, {
+        headers: { authorization: `Bearer ${access}`, 'x-chengguo-app-version': this.appVersion },
+        signal: AbortSignal.timeout(VIDEO_DOWNLOAD_TIMEOUT_MS),
+      })
+    } catch {
+      throw new CloudError(0, 'unreachable', '无法连接橙果AI云端，请检查网络')
+    }
+    if (!response.ok) {
+      const json = await response.json().catch(() => ({}))
+      throw new CloudError(response.status, json?.error?.code ?? 'error', json?.error?.message ?? `云端返回 ${response.status}`)
+    }
+    if (!response.body) throw new CloudError(502, 'invalid_response', '云端没有返回成片内容')
+    await mkdir(path.dirname(dest), { recursive: true })
+    const part = `${dest}.part`
+    try {
+      await pipeline(Readable.fromWeb(response.body), createWriteStream(part))
+      await rename(part, dest)
+    } catch (error) {
+      await rm(part, { force: true }).catch(() => {})
+      throw error instanceof CloudError ? error : new CloudError(0, 'unreachable', '取回成片时连接中断，请稍后重试')
     }
   }
 

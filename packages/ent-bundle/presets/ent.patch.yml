@@ -41,7 +41,13 @@
                 Every gateway call is billed from the user's balance. Make only the calls the user asked for, never loop
                 over many targets on your own, and tell the user the cost each call returned. Failed calls are refunded.
                 Images and long texts are saved by the tool; you only receive the path, size, cost and a short preview.
-                Image-to-image is not implemented, and video production is not available in this product stage.
+                Video: choose a video model from ent_gateway_models (kind video), write the full video prompt yourself
+                from the storyboard and give the shot id as target. The call only submits the task and returns at once;
+                generation takes minutes in the cloud. Never submit the same shot twice, never resubmit after a failure
+                or an unconfirmed submit, and never retry a failed call on your own: tell the user and let them decide.
+                Check progress with ent_gateway_tasks only when the user asks. Finished videos are saved into the
+                project and linked to the shot.
+                Image-to-image and image-to-video are not implemented; videos are text-to-video only.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

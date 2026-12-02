@@ -10,7 +10,7 @@ export const PRODUCT = Object.freeze({
   englishName: 'Chengguo AI',
   attribution: '基于 DeepSeek Harness 构建',
   attributionEnglish: 'Built on DeepSeek Harness',
-  stage: 'P4.5',
+  stage: 'P5',
 })
 
 /**

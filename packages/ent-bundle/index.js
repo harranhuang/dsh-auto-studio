@@ -69,7 +69,7 @@ function sendJson(res, statusCode, body) {
 /** 图片等二进制响应：类型只取资产库记录的图片类型，禁止浏览器猜测内容类型。 */
 function sendBinary(res, { mime, buffer }) {
   res.statusCode = 200
-  res.setHeader('content-type', ['image/png', 'image/jpeg', 'image/webp'].includes(mime) ? mime : 'application/octet-stream')
+  res.setHeader('content-type', ['image/png', 'image/jpeg', 'image/webp', 'video/mp4'].includes(mime) ? mime : 'application/octet-stream')
   res.setHeader('content-length', buffer.length)
   res.setHeader('cache-control', 'private, max-age=300')
   res.setHeader('x-content-type-options', 'nosniff')
@@ -164,7 +164,7 @@ export function apply(ctx) {
         if (rejection) { sendJson(res, rejection, { ok: false, error: 'unauthorized' }); return }
 
         // 路由键：项目 id 与子资源 id 归一成 ":"，例如 POST /projects/:/candidates/:/accept。
-        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history', 'shots', 'assets']
+        const ID_SEGMENTS = ['candidates', 'gates', 'scenes', 'history', 'shots', 'assets', 'videos']
         const route = `${method} /${parts.map((part, index) => (parts[0] === 'projects' && index === 1) || (index === 3 && ID_SEGMENTS.includes(parts[2]) && part !== 'generate') ? ':' : part).join('/')}`
         const projectId = parts[0] === 'projects' ? parts[1] : undefined
 

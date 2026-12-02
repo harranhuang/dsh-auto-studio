@@ -831,6 +831,55 @@ window.__ModuleLoader__.load({
         overlay)
     }
 
+    /** 视频画廊与任务中心（P5）：每个任务一行，显示状态、扣费和失败原因；成片可在应用内预览。选中镜头时只显示该镜的视频。任务记录在项目目录里，关闭重开后仍在，列表刷新时会继续向云端推进并取回成片。 */
+    const VIDEO_STATUS = { submitting: ['提交中', 'warn'], running: ['生成中', 'warn'], ready: ['取回中', 'warn'], succeeded: ['已生成', 'ok'], failed: ['失败', 'danger'] }
+    const videoUrl = (projectId, video) => `/api/ent-studio/projects/${projectId}/videos/${video.id}/file?v=${encodeURIComponent(video.updated_at)}`
+
+    function VideoGallery(props) {
+      const { projectId, shotId } = props
+      const [list, reloadList] = useLoader(() => api(`/projects/${projectId}/videos`), [projectId])
+      const [previewId, setPreviewId] = React.useState(null)
+      const action = useAction(reloadList)
+      const all = list.data?.videos ?? []
+      const busy = all.some(item => ['submitting', 'running', 'ready'].includes(item.status))
+      React.useEffect(() => {
+        const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void reloadList() }, busy ? 8000 : 30000)
+        return () => clearInterval(timer)
+      }, [reloadList, busy])
+      const items = shotId ? all.filter(item => item.shot === shotId) : all
+      const shown = all.find(item => item.id === previewId && item.file) ?? null
+      const ask = () => action.run(async () => {
+        const text = `请为镜头 ${shotId} 生成视频。`
+        await navigator.clipboard.writeText(text)
+        return text
+      }, text => `已复制指令「${text}」，请粘贴到对话框发送。管家会选视频模型并提交，按分辨率和秒数从余额扣费，失败全额退回`)
+      const money = item => item.status === 'succeeded' ? `扣费 ${item.charged_yuan} 元` : item.status === 'failed' ? (item.charged_yuan === '0' ? '未扣费' : null) : item.hold_yuan ? `预扣 ${item.hold_yuan} 元` : null
+      const row = item => h('div', { key: item.id, style: { display: 'grid', gridTemplateColumns: '54px minmax(0,1fr)', gap: 8, alignItems: 'center', border: '1px solid ' + C.border, borderRadius: 8, padding: 6 } },
+        item.file ? h('button', { onClick: () => setPreviewId(item.id), title: '预览', style: { padding: 0, border: 'none', background: C.code, borderRadius: 6, overflow: 'hidden', aspectRatio: '9 / 16', cursor: 'pointer' } },
+          h('video', { src: videoUrl(projectId, item) + '#t=0.1', preload: 'metadata', muted: true, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block', pointerEvents: 'none' } }))
+          : h('div', { style: { aspectRatio: '9 / 16', background: C.code, borderRadius: 6 } }),
+        h('div', { style: { minWidth: 0, fontSize: 11, lineHeight: 1.6, color: C.muted } },
+          h('div', { title: item.name, style: { color: C.ink, fontWeight: 650, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, item.name),
+          h('div', null, h(Pill, { tone: VIDEO_STATUS[item.status]?.[1] }, VIDEO_STATUS[item.status]?.[0] ?? item.status), ' ', `${item.duration_s}s · ${item.resolution} · ${item.ratio}`),
+          money(item) ? h('div', null, money(item)) : null,
+          item.error ? h('div', { style: { color: item.status === 'failed' ? C.danger : C.muted } }, item.error) : null))
+      const overlay = shown ? h('div', { onClick: () => setPreviewId(null), style: { position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(20,14,8,.72)', display: 'grid', placeItems: 'center', padding: 24 } },
+        h('div', { onClick: event => event.stopPropagation(), style: { maxWidth: 'min(420px, 92vw)', maxHeight: '92vh', overflowY: 'auto', background: C.surface, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('video', { src: videoUrl(projectId, shown), controls: true, autoPlay: true, style: { maxWidth: '100%', maxHeight: '68vh', borderRadius: 8, background: '#000' } }),
+          h('div', { style: { fontSize: 12, fontWeight: 650, color: C.ink } }, shown.name),
+          h(Muted, null, `${shown.shot} · ${shown.duration_s}s · ${shown.resolution} · ${shown.ratio}`),
+          h(Muted, null, shown.prompt_excerpt),
+          h('div', { style: { display: 'flex', gap: 6 } }, h(Button, { onClick: () => setPreviewId(null) }, '关闭')))) : null
+      return h('div', { style: { border: '1px solid ' + C.border, borderRadius: 12, padding: 12, background: C.surface } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '视频画廊'), h(Pill, { tone: 'accent' }, shotId ? shotId.split('-').pop() : '全部')),
+        items.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, items.map(row))
+          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shotId ? `${shotId} 还没有视频。` : '还没有视频任务。分镜提示词写好后，可以让管家为镜头生成视频。'),
+        h('div', { style: { fontSize: 10.5, color: C.muted, margin: '10px 0 5px', lineHeight: 1.5 } }, '视频在云端生成，通常要几分钟；关闭应用后任务仍保留，重新打开会继续取回成片。目前只支持文生视频。'),
+        shotId ? h(Button, { disabled: action.busy, onClick: ask }, action.busy ? '处理中…' : '让管家生成本镜视频') : null,
+        action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null,
+        overlay)
+    }
+
     function ShotDetail(props) {
       const { projectId, shotId, reload } = props
       const [shot, reloadShot] = useLoader(() => api(`/projects/${projectId}/shots/${shotId}`), [projectId, shotId])
@@ -1060,6 +1109,7 @@ window.__ModuleLoader__.load({
         h(AccountCard),
         // 漫剧项目：右栏是图片画廊。在分镜页选中镜头时只显示该镜相关的资产，其他页显示全部。
         project && status?.storyboard ? h('div', { style: { marginTop: 16 } }, h(AssetGallery, { key: project.id + ':' + (props.shotId ?? ''), projectId: project.id, shotId: props.shotId, status })) : null,
+        project && status?.storyboard ? h('div', { style: { marginTop: 16 } }, h(VideoGallery, { key: 'v:' + project.id + ':' + (props.shotId ?? ''), projectId: project.id, shotId: props.shotId })) : null,
         section('当前项目'),
         project ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
           row('项目', project.title),
@@ -1074,7 +1124,7 @@ window.__ModuleLoader__.load({
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
           (status?.storyboard
-            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片由管家选模型生成（按所选模型计费），结果进资产库；图生图尚未实现']
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片与视频由管家选模型生成（按所选模型计费），结果进资产库与视频画廊；图生图、图生视频尚未实现']
             : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
           ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },
