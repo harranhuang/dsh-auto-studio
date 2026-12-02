@@ -880,6 +880,50 @@ window.__ModuleLoader__.load({
         overlay)
     }
 
+    /** 交付中心（P6）：逐镜状态、构建预览成片、预览与交付文件清单。构建只在本机进行，不调用云端、不扣费；缺成片的镜头逐条列出，不补画面。 */
+    const DELIVER_STATUS = { ready: ['就绪', 'ok'], missing_keyframe: ['缺关键帧', 'warn'], missing_video: ['缺视频', 'danger'] }
+    const DELIVER_ROLE = { preview: '预览成片', storyboard: '分镜表 CSV', dialogue: '台词清单 CSV', subtitles: '字幕 SRT', 'asset-list': '素材清单', 'cut-list': '剪辑清单' }
+    function DeliverCenter(props) {
+      const { projectId, reload } = props
+      const [check, reloadCheck] = useLoader(() => api(`/projects/${projectId}/deliver/check`), [projectId])
+      const [made, reloadMade] = useLoader(() => api(`/projects/${projectId}/deliver/manifest`), [projectId])
+      const action = useAction(async () => { await Promise.all([reloadCheck(), reloadMade()]); await reload?.() })
+      const report = check.data?.report
+      const manifest = made.data?.manifest ?? null
+      const preview = manifest?.files?.find(file => file.role === 'preview') ?? null
+      const build = () => action.run(() => api(`/projects/${projectId}/deliver/build`, { method: 'POST', body: {} }), result => {
+        const b = result.build
+        return `已生成${b.draft ? '部分' : '完整'}预览：${b.shotsInPreview}/${b.shots} 镜，${b.previewSeconds} 秒${b.draft ? `，缺 ${b.missing.length} 镜，见下方清单` : ''}`
+      })
+      if (!report) return h(Muted, null, check.status === 'error' ? '读取失败：' + check.error : '检查交付状态…')
+      const totals = report.totals
+      const row = item => h('div', { key: item.id, style: { display: 'grid', gridTemplateColumns: '132px 78px minmax(0,1fr)', gap: 8, alignItems: 'center', padding: '5px 0', borderBottom: '1px solid ' + C.border, fontSize: 11.5 } },
+        h('span', { style: { color: C.ink, fontWeight: 650 } }, item.id),
+        h(Pill, { tone: DELIVER_STATUS[item.status]?.[1] }, DELIVER_STATUS[item.status]?.[0] ?? item.status),
+        h('span', { style: { color: C.muted } }, item.video ? `成片 ${item.video.seconds ?? '?'} 秒（分镜写 ${item.planned_seconds} 秒）${item.keyframe ? '' : '，没有关键帧'}` : (item.problem ?? `分镜 ${item.planned_seconds} 秒，还没有成片，预览里不会出现这一镜`)))
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+        h(Card, null,
+          h(Title, { title: '交付中心', actions: h(Button, { primary: true, onClick: build, disabled: action.busy || !report.canBuild }, action.busy ? '构建中…' : manifest ? '重新构建预览' : '构建预览') }),
+          !report.ffmpeg ? h(Notice, { error: true, message: '没有找到 ffmpeg，暂时不能构建预览（检查和清单不受影响）。开发环境请设置 CHENGGUO_FFMPEG；随安装包分发留到后续版本。' }) : null,
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 10, margin: '12px 0' } },
+            h(Metric, { value: `${totals.withVideo}/${totals.shots}`, label: '有成片的镜头' }),
+            h(Metric, { value: totals.missingVideo, label: '缺视频的镜头' }),
+            h(Metric, { value: `${totals.clipSeconds} 秒`, label: '成片实际总时长' }),
+            h(Metric, { value: `${totals.plannedSeconds} 秒`, label: '分镜计划总时长' })),
+          h(Muted, null, report.complete ? '每个镜头都有成片，可以构建完整预览。' : `有 ${totals.missingVideo} 个镜头还没有成片。构建出的预览只含已有的镜头，不补黑屏、不用关键帧冒充，文件名带 partial。`),
+          action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null),
+        h(Card, null, h(Title, { title: '逐镜状态' }), report.shots.length ? report.shots.map(row) : h(Muted, null, '分镜还没有镜头。')),
+        h(Card, null,
+          h(Title, { title: '交付文件' }),
+          manifest ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+            h(Muted, null, `${manifest.draft ? '部分预览（草稿）' : '完整预览'} · 生成于 ${new Date(manifest.generated_at).toLocaleString()} · 预览 ${manifest.stats.preview_seconds} 秒，含 ${manifest.stats.shots_in_preview}/${manifest.stats.shots} 镜`),
+            manifest.missing.length ? h(Muted, { style: { color: C.warn } }, `缺失镜头：${manifest.missing.map(item => item.shot).join('、')}`) : null,
+            preview ? h('video', { src: `/api/ent-studio/projects/${projectId}/deliver/preview?v=${encodeURIComponent(manifest.generated_at)}`, controls: true, style: { maxWidth: 260, maxHeight: '60vh', borderRadius: 8, background: '#000' } }) : null,
+            h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, manifest.files.filter(file => DELIVER_ROLE[file.role]).map(file => h(Pill, { key: file.path, tone: 'muted' }, `${DELIVER_ROLE[file.role]} · ${file.path}`))),
+            h(Muted, { style: { fontSize: 11 } }, '文件都在项目目录的 deliver 文件夹里；manifest.json 记录每个文件的 SHA-256，用到的成片和图片已复制进 deliver/assets。'))
+            : h(Muted, null, '还没有构建过。点右上角「构建预览」，在本机生成预览成片、分镜与台词表、字幕和 manifest；不调用云端，不扣费。')))
+    }
+
     function ShotDetail(props) {
       const { projectId, shotId, reload } = props
       const [shot, reloadShot] = useLoader(() => api(`/projects/${projectId}/shots/${shotId}`), [projectId, shotId])
@@ -1014,6 +1058,7 @@ window.__ModuleLoader__.load({
       { id: 'artifacts', label: '素材与剧本' },
       { id: 'storyboard', label: '分镜与提示词' },
       { id: 'csv', label: '表格导入导出' },
+      { id: 'deliver', label: '交付中心' },
       { id: 'skills', label: '官方技能', always: true },
     ]
 
@@ -1124,7 +1169,7 @@ window.__ModuleLoader__.load({
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
           (status?.storyboard
-            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片与视频由管家选模型生成（按所选模型计费），结果进资产库与视频画廊；图生图、图生视频尚未实现']
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片与视频由管家选模型生成（按所选模型计费），结果进资产库与视频画廊；图生图、图生视频尚未实现', '• 交付中心在本机把已有成片拼成预览并输出分镜表、台词表、字幕和 manifest，不扣费；缺成片的镜头逐条列出，不会补画面']
             : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
           ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },
@@ -1181,7 +1226,8 @@ window.__ModuleLoader__.load({
         main = tab === 'artifacts' ? h(DramaArtifacts, { status: statusData, initial: artifactFocus, reload: reloadAll })
           : tab === 'storyboard' ? h(DramaStoryboard, { status: statusData, focusShot: artifactFocus, reload: reloadAll, onShot: setGalleryShot })
             : tab === 'csv' ? h(DramaCsv, { status: statusData, reload: reloadAll })
-              : h(DramaDashboard, { status: statusData, action: dashboardAction, go })
+              : tab === 'deliver' ? h(DeliverCenter, { key: project.id, projectId: project.id, reload: reloadAll })
+                : h(DramaDashboard, { status: statusData, action: dashboardAction, go })
       }
       else if (tab === 'artifacts') main = h(Artifacts, { status: statusData, initial: artifactFocus, reload: reloadAll })
       else if (tab === 'scenes') main = h(Scenes, { status: statusData, reload: reloadAll })

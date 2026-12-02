@@ -5,6 +5,7 @@
 import { assetPath, listAssets, readAssetFile, setAssetStatus } from './assets.js'
 import { storyboardToCsv } from './drama-csv.js'
 import { shotAssets } from './drama-images.js'
+import { deliverBuild, deliverCheck, readDeliverManifest, readDeliverPreview } from './deliver.js'
 import * as drama from './drama.js'
 import { runDramaSkill } from './drama-skills.js'
 import { getProject } from './projects.js'
@@ -101,6 +102,16 @@ export async function dramaRoute({ route, parts, url, projectId, readBody, appro
     case 'GET /projects/:/videos/:/file': {
       const { record, buffer } = await readVideoFile({ projectId, id: parts[3] })
       return { status: 200, binary: { mime: record.mime || 'video/mp4', buffer } }
+    }
+    case 'GET /projects/:/deliver/check':
+      return ok({ report: await deliverCheck({ projectId }) })
+    case 'POST /projects/:/deliver/build':
+      return ok({ build: await deliverBuild({ projectId }) })
+    case 'GET /projects/:/deliver/manifest':
+      return ok({ manifest: await readDeliverManifest(projectId) })
+    case 'GET /projects/:/deliver/preview': {
+      const { buffer } = await readDeliverPreview(projectId)
+      return { status: 200, binary: { mime: 'video/mp4', buffer } }
     }
     case 'GET /projects/:/shots/:/assets':
       return ok(await shotAssets({ projectId, shot: parts[3] }))

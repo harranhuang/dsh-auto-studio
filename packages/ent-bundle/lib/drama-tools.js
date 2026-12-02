@@ -9,6 +9,7 @@ import {
 } from './drama.js'
 import { listAssets, assetPath, ASSET_KINDS } from './assets.js'
 import { shotAssets } from './drama-images.js'
+import { deliverBuild, deliverCheck } from './deliver.js'
 import { createDramaProject } from './drama-project.js'
 import { SKILL_STAGES, runDramaSkill } from './drama-skills.js'
 
@@ -217,5 +218,21 @@ export const DRAMA_TOOL_DEFS = [
     description: 'Which assets a shot uses: its own keyframes, plus the images of the characters in the shot and of the scene it belongs to (reference assets). Call this to answer "which assets does shot X use"; it reads the asset library and changes nothing.',
     parameters: { type: 'object', properties: { projectId: PROJECT_ID, shot: SHOT_ID }, required: ['shot'] },
     async execute(args) { return shotAssets({ projectId: await resolveProjectId(args.projectId), shot: args.shot }) },
+  },
+  {
+    name: 'ent_drama_deliver_check',
+    description: 'Read-only delivery check: for every shot, whether it has a finished video clip and a usable keyframe (status ready / missing_keyframe / missing_video), the real clip seconds versus the planned seconds, storyboard errors and warnings, and whether ffmpeg is available. Local only, free of charge. Call it before answering any question about whether the episode is ready to deliver; report missing shots by id, never describe a partial result as complete.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID } },
+    async execute(args) {
+      const report = await deliverCheck({ projectId: await resolveProjectId(args.projectId) })
+      const { shots, ...rest } = report
+      return { ...rest, shots: shots.map(item => ({ shot: item.id, scene: item.scene, status: item.status, plannedSeconds: item.planned_seconds, clipSeconds: item.video?.seconds ?? null, keyframe: item.keyframe, problem: item.problem })) }
+    },
+  },
+  {
+    name: 'ent_drama_deliver_build',
+    description: 'Build the delivery folder deliver/ on this machine: a preview video joined from the finished clips (preview-partial.mp4 when any shot has no clip, preview.mp4 only when every shot has one), storyboard.csv, dialogue.csv, subtitles.srt, assets.json, cut-list.json and manifest.json with SHA-256 per file. Needs ffmpeg and at least one finished clip. Local only, free of charge, and replaces the previous deliver/ folder. Run it only when the user asks. Shots without a clip are NOT filled in and are returned in `missing`: tell the user the preview is incomplete and list those shot ids; never submit videos or retry on your own to fill them.',
+    parameters: { type: 'object', properties: { projectId: PROJECT_ID } },
+    async execute(args) { return deliverBuild({ projectId: await resolveProjectId(args.projectId) }) },
   },
 ]

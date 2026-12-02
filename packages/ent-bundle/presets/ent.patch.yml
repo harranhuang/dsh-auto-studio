@@ -48,6 +48,10 @@
                 Check progress with ent_gateway_tasks only when the user asks. Finished videos are saved into the
                 project and linked to the shot.
                 Image-to-image and image-to-video are not implemented; videos are text-to-video only.
+                Delivery: ent_drama_deliver_check reports which shots have a finished clip; ent_drama_deliver_build joins
+                the finished clips into a preview on this machine, free of charge. Build only when the user asks. When
+                shots are missing, say plainly that the preview is incomplete and list their ids; never call a partial
+                preview complete, and never submit videos to fill the gaps on your own.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:

@@ -482,6 +482,157 @@ try {
   await rejects(() => vrun({ prompt: '图', target: shotB.id, confirmRegenerate: true }), /cloud client is not available/, 'needs the cloud client')
   ok('video tasks: defaults and estimate, local record with idempotency key, duplicate guard, refused before the cloud, network drop retried with the same key, download to disk and link to the shot, failures leave no file, no prompt back to the steward, storyboard and gates untouched')
 
+  // 11) 交付与拼装（P6）：完整性检查、ffmpeg 预览成片、台词与字幕清单、manifest；缺失镜头不伪装
+  {
+    const deliver = await lib('deliver.js')
+    const fsp = await import('node:fs/promises')
+    const { spawnSync } = await import('node:child_process')
+    const { createHash } = await import('node:crypto')
+    const { projectsRoot } = await lib('projects.js')
+    for (const required of ['ent_drama_deliver_check', 'ent_drama_deliver_build']) assert.ok(DRAMA_TOOL_DEFS.some(tool => tool.name === required), `${required} missing`)
+    assert.ok(![...DRAMA_TOOL_DEFS, ...gateway.GATEWAY_TOOL_DEFS].some(tool => /approve|deliver_(publish|upload|zip)/.test(tool.name)), 'delivery tools never approve a gate')
+
+    // 纯函数：时间轴只含有成片的镜头，台词清单照样列出缺成片的镜头，字幕不含缺成片的镜头
+    const fakeCheck = { shots: [
+      { id: 'E001-S01-SH001', scene: 'E001-S01', planned_seconds: 5, video: { file: 'assets/videos/a.mp4', name: 'a', seconds: 2.5 } },
+      { id: 'E001-S01-SH002', scene: 'E001-S01', planned_seconds: 5, video: null },
+      { id: 'E001-S02-SH003', scene: 'E001-S02', planned_seconds: 5, video: { file: 'assets/videos/c.mp4', name: 'c', seconds: 4 } },
+    ] }
+    const fakeDoc = { shots: [
+      { id: 'E001-S01-SH001', scene_id: 'E001-S01', characters: ['C01'], dialogue: '你好，"世界"' },
+      { id: 'E001-S01-SH002', scene_id: 'E001-S01', characters: [], dialogue: '没有成片的对白' },
+      { id: 'E001-S02-SH003', scene_id: 'E001-S02', characters: [], dialogue: '' },
+    ] }
+    const cut = deliver.buildCutList(fakeCheck)
+    assert.deepEqual(cut.map(item => [item.shot, item.start, item.end]), [['E001-S01-SH001', 0, 2.5], ['E001-S02-SH003', 2.5, 6.5]], 'a missing shot takes no time on the timeline')
+    const fakeSrt = deliver.buildSrt(fakeDoc, cut)
+    assert.ok(fakeSrt.startsWith('1') && fakeSrt.includes('00:00:00,000 --> 00:00:02,500') && fakeSrt.includes('你好'), 'subtitle uses the real clip timing')
+    assert.ok(!fakeSrt.includes('没有成片的对白'), 'no subtitle for a shot without a clip')
+    const fakeCsv = deliver.buildDialogueCsv(fakeDoc, cut)
+    assert.equal(fakeCsv.charCodeAt(0), 0xFEFF, 'BOM so spreadsheets open it')
+    assert.ok(fakeCsv.includes('""世界""'), 'quotes are escaped')
+    assert.ok(/E001-S01-SH002,E001-S01,,没有成片的对白,,,missing_video/.test(fakeCsv), 'a shot without a clip is still listed')
+
+    const exe = await deliver.findFfmpeg()
+    if (!exe) {
+      ok('delivery (pure parts only): ffmpeg was not found, so the check / assemble steps were SKIPPED here; set CHENGGUO_FFMPEG to run them')
+    } else {
+      const dp = (await createDramaProject({ title: '交付检查', targetSeconds: 60, activate: false })).project.id
+      const dir = path.join(projectsRoot(), dp)
+      const plan = [['E001-S01', 1, 2, '第一句'], ['E001-S01', 2, 3, ''], ['E001-S02', 3, 4, '第三句']]
+      const board = {
+        schema_version: '1.0',
+        episode: { id: 'E001', title: '交付检查', target_seconds: 60 },
+        characters: [],
+        scenes: [{ id: 'E001-S01', order: 1, title: '一', location: '屋内', summary: '' }, { id: 'E001-S02', order: 2, title: '二', location: '屋外', summary: '' }],
+        shots: plan.map(([scene, order, seconds, dialogue]) => ({ id: `${scene}-SH${String(order).padStart(3, '0')}`, order, scene_id: scene, duration_seconds: seconds, characters: [], reference_slots: [], framing: '近景', camera: '固定', action: '动作', dialogue, notes: '', image_prompt: '', negative_prompt: '', video_prompt: '' })),
+      }
+      await fsp.writeFile(path.join(dir, 'storyboard.json'), JSON.stringify(board, null, 2))
+      await fsp.mkdir(path.join(dir, 'assets', 'videos'), { recursive: true })
+      const clip = (name, args) => {
+        const run = spawnSync(exe, ['-y', '-hide_banner', '-loglevel', 'error', ...args, path.join(dir, 'assets', 'videos', `${name}.mp4`)])
+        assert.equal(run.status, 0, `ffmpeg fixture ${name}: ${run.stderr}`)
+      }
+      const n1 = 'E001-S01-SH001-视频-001'
+      const n2 = 'E001-S01-SH002-视频-001'
+      const n3 = 'E001-S02-SH003-视频-001'
+      // 第一条带音轨（480x854，2 秒），第三条无音轨且尺寸不同（320x568，3 秒）：拼接要统一规格并给无声片补静音
+      clip(n1, ['-f', 'lavfi', '-i', 'color=c=red:s=480x854:d=2:r=24', '-f', 'lavfi', '-i', 'sine=frequency=440:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest'])
+      clip(n3, ['-f', 'lavfi', '-i', 'color=c=blue:s=320x568:d=3:r=24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'])
+      let seq = 0
+      const rec = (shot, scene, name) => { seq += 1; return { id: `v-test${seq}`, stem: name, name, model: 'vid-model', shot, scene, status: 'succeeded', task_id: `t${seq}`, idempotency_key: `k${seq}`, prompt: '提示词', duration_s: 5, resolution: '480P', ratio: '9:16', hold_yuan: '0.15', charged_yuan: '0.15', file: `assets/videos/${name}.mp4`, mime: 'video/mp4', error: null, created_at: `2026-12-02T10:00:0${seq}.000Z`, updated_at: `2026-12-02T10:00:0${seq}.000Z` } }
+      const tasks = [rec('E001-S01-SH001', 'E001-S01', n1), rec('E001-S02-SH003', 'E001-S02', n3)]
+      const writeIndex = () => fsp.writeFile(path.join(dir, 'assets', 'videos', 'index.json'), JSON.stringify({ schema_version: '1.0', tasks }, null, 2))
+      await writeIndex()
+      const boardBefore = await readFile(path.join(dir, 'storyboard.json'), 'utf8')
+      const gatesNow = JSON.stringify((await drama.readState(dp)).gates)
+
+      // 检查：逐镜状态、实际时长、音轨与尺寸
+      let rep = await deliver.deliverCheck({ projectId: dp })
+      assert.equal(rep.totals.shots, 3)
+      assert.equal(rep.totals.withVideo, 2)
+      assert.deepEqual(rep.missing, ['E001-S01-SH002'])
+      assert.equal(rep.complete, false)
+      assert.equal(rep.canBuild, true)
+      assert.ok(Math.abs(rep.totals.clipSeconds - 5) < 0.5, `clip seconds come from the files, got ${rep.totals.clipSeconds}`)
+      assert.equal(rep.shots[0].video.hasAudio, true)
+      assert.equal(rep.shots[2].video.hasAudio, false)
+      assert.equal(rep.shots[2].video.width, 320)
+      assert.equal(rep.shots[1].status, 'missing_video')
+
+      // 构建：部分预览，缺失镜头逐条列出，draft=true
+      const built = await deliver.deliverBuild({ projectId: dp })
+      assert.equal(built.draft, true)
+      assert.equal(built.preview, 'deliver/preview-partial.mp4')
+      assert.equal(built.shotsInPreview, 2)
+      assert.deepEqual(built.missing, ['E001-S01-SH002'])
+      const manifest = await deliver.readDeliverManifest(dp)
+      assert.equal(manifest.draft, true)
+      assert.deepEqual(manifest.missing.map(item => item.shot), ['E001-S01-SH002'])
+      assert.ok(Math.abs(manifest.stats.preview_seconds - 5) < 0.6, `preview length is the sum of the clips, got ${manifest.stats.preview_seconds}`)
+      for (const file of manifest.files) {
+        const data = await readFile(path.join(dir, 'deliver', file.path))
+        assert.equal(createHash('sha256').update(data).digest('hex'), file.sha256, `${file.path} hash`)
+        assert.equal(data.length, file.bytes, `${file.path} bytes`)
+      }
+      const roles = new Set(manifest.files.map(item => item.role))
+      for (const role of ['preview', 'storyboard', 'dialogue', 'subtitles', 'asset-list', 'cut-list', 'clip']) assert.ok(roles.has(role), `manifest lists a ${role}`)
+      const pv = await deliver.probeClip(exe, path.join(dir, 'deliver', 'preview-partial.mp4'))
+      assert.deepEqual([pv.width, pv.height, pv.hasAudio], [480, 854, true], 'unified size, with an audio track')
+      const srtText = await readFile(path.join(dir, 'deliver', 'subtitles.srt'), 'utf8')
+      assert.ok(srtText.includes('第一句') && srtText.includes('第三句'))
+      const assetsText = await readFile(path.join(dir, 'deliver', 'assets.json'), 'utf8')
+      assert.ok(!assetsText.includes('提示词') && !JSON.stringify(manifest).includes('提示词'), 'no prompts in the delivery folder')
+      assert.equal(await readFile(path.join(dir, 'storyboard.json'), 'utf8'), boardBefore, 'delivery must not touch storyboard.json')
+      assert.equal(JSON.stringify((await drama.readState(dp)).gates), gatesNow, 'delivery must not touch any gate')
+
+      // 失败不动旧目录：找不到 ffmpeg 时拒绝，旧的 deliver/ 原样保留，没有残留暂存目录
+      const savedEnv = process.env.CHENGGUO_FFMPEG
+      const restoreEnv = () => { if (savedEnv === undefined) delete process.env.CHENGGUO_FFMPEG; else process.env.CHENGGUO_FFMPEG = savedEnv }
+      process.env.CHENGGUO_FFMPEG = path.join(tmp, 'no-such-ffmpeg.exe')
+      try {
+        const manifestBefore = await readFile(path.join(dir, 'deliver', 'manifest.json'), 'utf8')
+        const noExe = await deliver.deliverCheck({ projectId: dp })
+        assert.equal(noExe.ffmpeg, false)
+        assert.equal(noExe.canBuild, false)
+        await rejects(() => deliver.deliverBuild({ projectId: dp }), /ffmpeg not found/, 'no ffmpeg')
+        assert.equal(await readFile(path.join(dir, 'deliver', 'manifest.json'), 'utf8'), manifestBefore, 'a failed build keeps the previous deliver folder')
+        assert.deepEqual((await fsp.readdir(dir)).filter(name => name.startsWith('.deliver-')), [], 'no staging folder is left behind')
+      } finally {
+        restoreEnv()
+      }
+
+      // 损坏的成片算缺失并写明原因，不当作成功
+      await fsp.writeFile(path.join(dir, 'assets', 'videos', `${n2}.mp4`), 'not a video')
+      tasks.push(rec('E001-S01-SH002', 'E001-S01', n2))
+      await writeIndex()
+      rep = await deliver.deliverCheck({ projectId: dp })
+      assert.equal(rep.shots[1].status, 'missing_video')
+      assert.match(String(rep.shots[1].problem), /无法读取/)
+
+      // 补齐后重建：文件名变成 preview.mp4，draft=false，旧目录整体被替换
+      clip(n2, ['-f', 'lavfi', '-i', 'color=c=green:s=480x854:d=1:r=24', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'])
+      const full = await deliver.deliverBuild({ projectId: dp })
+      assert.equal(full.draft, false)
+      assert.equal(full.preview, 'deliver/preview.mp4')
+      assert.deepEqual(full.missing, [])
+      assert.ok(Math.abs(full.previewSeconds - 6) < 0.8, `complete preview length, got ${full.previewSeconds}`)
+      const names = await fsp.readdir(path.join(dir, 'deliver'))
+      assert.ok(names.includes('preview.mp4') && !names.includes('preview-partial.mp4'), 'a rebuild replaces the whole folder')
+
+      // 一条成片都没有：拒绝构建，不生成空预览
+      const empty = (await createDramaProject({ title: '无成片', targetSeconds: 60, activate: false })).project.id
+      await rejects(() => deliver.deliverBuild({ projectId: empty }), /no finished video clips/, 'nothing to assemble')
+
+      // Agent 工具：只返回逐镜摘要，不带文件路径
+      const checkTool = DRAMA_TOOL_DEFS.find(tool => tool.name === 'ent_drama_deliver_check')
+      const toolReport = await checkTool.execute({ projectId: dp })
+      assert.equal(toolReport.shots.length, 3)
+      assert.ok(!JSON.stringify(toolReport).includes('.mp4'), 'the steward gets statuses, not file paths')
+      ok('delivery: per-shot check with real clip seconds, partial preview marks draft and lists every missing shot, unified size with silent track for clips without audio, manifest hashes match, corrupt clip counts as missing, failed build keeps the old folder, complete rebuild replaces it, nothing to assemble is refused, storyboard and gates untouched')
+    }
+  }
+
   console.log('drama checks passed')
 } finally {
   await rm(tmp, { recursive: true, force: true })
