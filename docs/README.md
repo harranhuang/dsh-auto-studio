@@ -21,6 +21,7 @@
 | [11-p4.5-implementation-log.zh.md](./11-p4.5-implementation-log.zh.md) | P4.5 路线修正：管家调度上游网关、四个 Key 槽位、通用网关调用、只读核实结果与实施顺序 | 跟踪当前实施进度 |
 | [12-p5-implementation-log.zh.md](./12-p5-implementation-log.zh.md) | P5 AI 漫剧视频：只做 H3 文生视频、任务落库与幂等、成片落盘与画廊、未知项与验收预算；图生视频留到后面 | 跟踪当前实施进度 |
 | [13-p6-implementation-log.zh.md](./13-p6-implementation-log.zh.md) | P6 拼装与交付：完整性检查、ffmpeg 预览成片、字幕与台词清单、manifest、交付中心；缺失镜头不伪装；ffmpeg 分发与 zip 留到 P7 | 跟踪当前实施进度 |
+| [14-p7-implementation-log.zh.md](./14-p7-implementation-log.zh.md) | P7 安装包、首轮付费内测与真实反馈：无签名 Windows 安装包（暂无 EV 证书）、首次激活引导、工作台细节打磨、管理后台运营；ffmpeg 随包分发与代码签名留到正式发布 | 跟踪当前实施进度 |
 
 ## 三句话结论
 

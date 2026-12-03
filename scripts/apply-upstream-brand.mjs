@@ -20,7 +20,7 @@ const args = process.argv.slice(2)
 const write = args.includes('--write')
 const archiveIndex = args.indexOf('--archive')
 const archiveArg = archiveIndex >= 0 ? args[archiveIndex + 1] : undefined
-const rootArg = args.find((arg, index) => arg !== '--write' && arg !== '--archive' && index !== archiveIndex + 1)
+const rootArg = args.find((arg, index) => arg !== '--write' && arg !== '--archive' && (archiveIndex < 0 || index !== archiveIndex + 1))
 if (!rootArg) {
   console.error('usage: node scripts/apply-upstream-brand.mjs <deepseek-harness-root> [--archive <source.zip>] [--write]')
   process.exit(2)
