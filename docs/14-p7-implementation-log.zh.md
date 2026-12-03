@@ -147,7 +147,14 @@ $PNPM --dir apps/desktop run package:win:x64:unsigned -- --build-version 0.2.2-r
 
 ### 7.3 无签名安装包（进行中，2026-12-03）
 
-打包命令正在运行，完成后补充产物路径、文件大小和验证结果。
+**打包反复失败的原因（已核实的部分）**
+
+- 前几次在 `prepare:primary-runtime` 失败：打包要下载 Node 24.21.0、Python 3.12.14 和若干 Python wheel，网络下载被中止（日志为 `TypeError: terminated`，另一次是 300 秒下载超时）。
+- 机器上同时有 Node 22（`E:\Node.js`）和 Node 24（`REA\node`）。打包必须用 Node 24；用 Node 22 会导致 Windows 临时文件 `EPERM` 等问题，此前多次失败与误用 Node 22 有关。
+- 解决办法：用户手动把全部依赖预置进 `apps/desktop/.desktop-build/downloads/`。Node、Python、wheel 以文件的 SHA-256 作为文件名（无扩展名），哈希已与 `scripts/primary-runtime/lock.json` 核对一致；Electron 44.7.0 在 `downloads/<hash>/electron-v44.7.0-win32-x64.zip`。预置后 `prepare:primary-runtime` 约 30 秒通过，不再卡在下载。
+- 之后一次运行停在 `landlock` 打包完成之后，`targets/win-x64/dsh/` 为空，`artifacts/` 为空；pnpm 本地 store 已有约 806 MB 缓存。具体卡在哪一步尚未确认，当前正在重试一次（日志 `/tmp/p7-pkg3.log`）。
+
+**待补**：重试结果、产物路径与大小、真机安装验收。完成前不写入「已完成」。
 
 ## 8. P7 完成项清单
 

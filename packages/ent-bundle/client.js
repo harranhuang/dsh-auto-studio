@@ -904,7 +904,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
         h(Card, null,
           h(Title, { title: '交付中心', actions: h(Button, { primary: true, onClick: build, disabled: action.busy || !report.canBuild }, action.busy ? '构建中…' : manifest ? '重新构建预览' : '构建预览') }),
-          !report.ffmpeg ? h(Notice, { error: true, message: '没有找到 ffmpeg，暂时不能构建预览（检查和清单不受影响）。开发环境请设置 CHENGGUO_FFMPEG；随安装包分发留到后续版本。' }) : null,
+          !report.ffmpeg ? h(Notice, { error: true, message: '没有找到 ffmpeg，暂时不能构建预览成片（逐镜检查和交付清单不受影响）。请安装 ffmpeg 并加入系统 PATH，或设置环境变量 CHENGGUO_FFMPEG 指向 ffmpeg 的完整路径，然后重启橙果AI。' }) : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 10, margin: '12px 0' } },
             h(Metric, { value: `${totals.withVideo}/${totals.shots}`, label: '有成片的镜头' }),
             h(Metric, { value: totals.missingVideo, label: '缺视频的镜头' }),
