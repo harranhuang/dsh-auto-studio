@@ -152,7 +152,11 @@ $PNPM --dir apps/desktop run package:win:x64:unsigned -- --build-version 0.2.2-r
 - 前几次在 `prepare:primary-runtime` 失败：打包要下载 Node 24.21.0、Python 3.12.14 和若干 Python wheel，网络下载被中止（日志为 `TypeError: terminated`，另一次是 300 秒下载超时）。
 - 机器上同时有 Node 22（`E:\Node.js`）和 Node 24（`REA\node`）。打包必须用 Node 24；用 Node 22 会导致 Windows 临时文件 `EPERM` 等问题，此前多次失败与误用 Node 22 有关。
 - 解决办法：用户手动把全部依赖预置进 `apps/desktop/.desktop-build/downloads/`。Node、Python、wheel 以文件的 SHA-256 作为文件名（无扩展名），哈希已与 `scripts/primary-runtime/lock.json` 核对一致；Electron 44.7.0 在 `downloads/<hash>/electron-v44.7.0-win32-x64.zip`。预置后 `prepare:primary-runtime` 约 30 秒通过，不再卡在下载。
-- 之后一次运行停在 `landlock` 打包完成之后，`targets/win-x64/dsh/` 为空，`artifacts/` 为空；pnpm 本地 store 已有约 806 MB 缓存。具体卡在哪一步尚未确认，当前正在重试一次（日志 `/tmp/p7-pkg3.log`）。
+- 之后一次运行停在 `landlock` 打包完成之后，`targets/win-x64/dsh/` 为空，`artifacts/` 为空；pnpm 本地 store 已有约 806 MB 缓存。随后第三次重试（日志 `/tmp/p7-pkg3.log`）已查实失败在 `download:electron`：报 `TypeError: fetch failed / read ECONNRESET`。原因是 `@electron/get` 即使本地已有缓存，仍会联网取校验信息，连接被重置就失败；而 `targets/win-x64/electron/electron.exe` 早已解压在磁盘上，这一步本不需要执行。
+
+对此改了上游工作树的 `apps/desktop/scripts/prepare-runtime.ts`：`electron.exe` 已存在时跳过下载与解压，并补上 `existsSync` 的导入。这是对上游源码的本地改动，不在产品仓库里，也还没有写进 `apply-upstream-brand.mjs`；若要在新的上游工作树上重复构建，需要把它纳入补丁脚本。
+
+第四次重试（带 Electron 跳过改动）失败在 `run prepare:packages`：`tar` 命令读 `.tgz` 包时报 `Cannot connect to E: resolve failed`。根因是 PATH 里排在前面的是 Git Bash 的 GNU tar，它把 `E:\...` 里的 `E:` 当成远程主机名。解法是在打包时把 `C:\Windows\System32`（带 bsdtar 3.5.2）置于 `/usr/bin` 前面。第五次重试已用 `PATH=/c/Windows/System32:/c/Users/.../REA/node:$PATH` 启动（日志 `/tmp/p7-pkg5.log`），结果未出，不写为完成。
 
 **待补**：重试结果、产物路径与大小、真机安装验收。完成前不写入「已完成」。
 
