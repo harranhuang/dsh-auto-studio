@@ -114,12 +114,23 @@ const targets = [
     ],
   },
   {
+    file: 'apps/desktop/scripts/electron-builder-config.mjs',
     replacements: [
       ["protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }]", "protocols: [{ name: '橙果AI', schemes: ['chengguo'] }]"],
       ["productName: 'DeepSeek Harness'", "productName: '橙果AI'"],
       ['artifactName: `deepseek-harness-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`', 'artifactName: `chengguo-ai-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`'],
       ["category: 'public.app-category.developer-tools'", "category: 'public.app-category.productivity'"],
       ['DeepSeek Harness uses your microphone to transcribe speech into message drafts.', '橙果AI使用麦克风把语音转写为输入草稿。'],
+      // --dir 模式不生成 NSIS 安装包，跳过编译 window-frame.dll（需要 VC++ Build Tools）
+      ["      if (resolvedPlatform !== 'win32') return true\n      await promisify(execFile)('powershell.exe',",
+       "      if (resolvedPlatform !== 'win32') return true\n      // chengguo: --dir builds no NSIS installer, so skip compiling the installer UI helper (needs VC++ Build Tools)\n      if (process.argv.includes('--dir')) return true\n      await promisify(execFile)('powershell.exe',"],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/smoke-packaged-runtime.ts',
+    replacements: [
+      // 白标后可执行文件名从 DeepSeek Harness.exe 变为 橙果AI.exe
+      ["join(application, 'DeepSeek Harness.exe')", "join(application, '橙果AI.exe')"],
     ],
   },
   {
