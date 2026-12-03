@@ -156,7 +156,7 @@ $PNPM --dir apps/desktop run package:win:x64:unsigned -- --build-version 0.2.2-r
 
 对此改了上游工作树的 `apps/desktop/scripts/prepare-runtime.ts`：`electron.exe` 已存在时跳过下载与解压，并补上 `existsSync` 的导入。这是对上游源码的本地改动，不在产品仓库里，也还没有写进 `apply-upstream-brand.mjs`；若要在新的上游工作树上重复构建，需要把它纳入补丁脚本。
 
-第四次重试（带 Electron 跳过改动）失败在 `run prepare:packages`：`tar` 命令读 `.tgz` 包时报 `Cannot connect to E: resolve failed`。根因是 PATH 里排在前面的是 Git Bash 的 GNU tar，它把 `E:\...` 里的 `E:` 当成远程主机名。解法是在打包时把 `C:\Windows\System32`（带 bsdtar 3.5.2）置于 `/usr/bin` 前面。第五次重试已用 `PATH=/c/Windows/System32:/c/Users/.../REA/node:$PATH` 启动（日志 `/tmp/p7-pkg5.log`），结果未出，不写为完成。
+第五次重试（bsdtar 置前 PATH）通过了 `prepare:packages`，失败在 `runtime:smoke`（`prepare-dsh` 的冒烟检查）：宿主启动成功，前端返回 200，但 `/desktop-smoke` 路由没有返回 `plugin route ready`。根因：白标补丁把 ent-bundle 写进了 `packages/util/official-bundles/src/bundles.ts` 的 `web` profile，冒烟用的临时 profile 也来自这里，ent-bundle 的路由处理拦截或覆盖了冒烟插件的路由注册，导致响应不正确。修法：从 `bundles.ts` 的 `web.bundles` 里移出 ent-bundle（ent-bundle 在 `cordis.patch.yml` 里已以 insert 方式注入，只有冒烟用的临时 profile 才会没有它，真实桌面启动不受影响）。这个改动以及 `prepare-runtime.ts` 的 Electron 跳过改动都已写进 `apply-upstream-brand.mjs`，下次从头打补丁时会自动应用。第六次重试正在进行（日志 `/tmp/p7-pkg6.log`），结果未出。
 
 **待补**：重试结果、产物路径与大小、真机安装验收。完成前不写入「已完成」。
 

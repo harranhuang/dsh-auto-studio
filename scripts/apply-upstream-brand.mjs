@@ -94,7 +94,26 @@ const targets = [
     ],
   },
   {
-    file: 'apps/desktop/scripts/electron-builder-config.mjs',
+    file: 'packages/util/official-bundles/src/bundles.ts',
+    replacements: [
+      // ent-bundle 不放在 web profile 里，否则冒烟检查的临时 profile 也会包含它，导致 /desktop-smoke 路由拦截失败
+      ["bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dsh-auto-studio/ent-bundle']",
+       "bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']"],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/prepare-runtime.ts',
+    replacements: [
+      // 跳过 Electron 下载和解压：electron.exe 已在磁盘时直接复用，避免 @electron/get 联网校验 ECONNRESET
+      ["import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'",
+       "import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'"],
+      [
+        `/** Extract the target Electron distribution and return its embedded Node version. */\nasync function prepareElectron({ platform, arch }: DesktopTarget): Promise<string> {\n  const require = createRequire(import.meta.url)\n  const { version } = require('electron/package.json') as { version: string }\n  const archive = await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'download:electron',\n    () => downloadArtifact({ version, platform, arch, artifactName: 'electron', cacheRoot: BUILD_PATHS.downloads }))\n  rmSync(BUILD_PATHS.electron, { recursive: true, force: true })\n  await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'extract:electron', () => extractZip(archive, { dir: BUILD_PATHS.electron }))\n  const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')\n  return execFileSync(executable, ['-p', 'process.versions.node'], {\n    encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },\n  }).trim()\n}`,
+        `/** Extract the target Electron distribution and return its embedded Node version. */\nasync function prepareElectron({ platform, arch }: DesktopTarget): Promise<string> {\n  const require = createRequire(import.meta.url)\n  const { version } = require('electron/package.json') as { version: string }\n  const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')\n  // chengguo: skip download+extract when the already-extracted electron binary is present\n  if (!existsSync(executable)) {\n    const archive = await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'download:electron',\n      () => downloadArtifact({ version, platform, arch, artifactName: 'electron', cacheRoot: BUILD_PATHS.downloads }))\n    rmSync(BUILD_PATHS.electron, { recursive: true, force: true })\n    await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'extract:electron', () => extractZip(archive, { dir: BUILD_PATHS.electron }))\n  }\n  return execFileSync(executable, ['-p', 'process.versions.node'], {\n    encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },\n  }).trim()\n}`,
+      ],
+    ],
+  },
+  {
     replacements: [
       ["protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }]", "protocols: [{ name: '橙果AI', schemes: ['chengguo'] }]"],
       ["productName: 'DeepSeek Harness'", "productName: '橙果AI'"],
