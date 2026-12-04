@@ -266,7 +266,10 @@ export async function saveArtifact({ projectId, artifact, content }) {
   }
   const { missingHeadings, missingFields } = missingSkeleton(artifact, content)
   if (missingHeadings.length || missingFields.length) {
-    throw new Error(`${file} must keep the template structure. Call ent_drama_artifact_read, keep every "## " heading and "- **字段**：" line, and only replace the 待填写 values. Missing headings: ${missingHeadings.join('、') || 'none'}; missing fields: ${missingFields.join('、') || 'none'}`)
+    const missing = []
+    if (missingHeadings.length) missing.push(`缺少小标题「${missingHeadings.join('、')}」`)
+    if (missingFields.length) missing.push(`缺少字段「${missingFields.join('、')}」`)
+    throw new Error(`${file} ${missing.join('，')}。请先用 ent_drama_artifact_read 读取现有模板，保留小标题和字段名，只替换待填写的内容。`)
   }
   const target = path.join(projectDir(projectId), file)
   if ((await readText(target)) === content) return { artifact, file, unchanged: true, revokedGates: [] }

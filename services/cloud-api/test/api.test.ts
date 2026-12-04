@@ -102,6 +102,28 @@ after(async () => {
 })
 
 describe('账户', () => {
+  test('运营筛选可组合，分页总数与当前卡状态一致', async () => {
+    const noCard = 'p7filterempty'
+    const withCard = 'p7filteractive'
+    await register(noCard)
+    const session = await register(withCard)
+    const code = await newCard('day')
+    const active = await call('POST', '/v1/client/activate', { token: session.accessToken, body: { code } })
+    assert.equal(active.status, 200)
+    const me = await call('GET', '/v1/client/me', { token: session.accessToken })
+    const id = me.json.account.id
+    assert.equal((await admin('POST', `/accounts/${id}/balance`, { amountYuan: '1', reason: 'P7 测试' })).status, 200)
+    const list = async (query: string) => (await admin('GET', `/accounts?q=p7filter&${query}`)).json
+    assert.equal((await list('limit=1')).total, 2)
+    assert.deepEqual((await list('balance=positive&expiry=soon')).data.map((row: any) => row.username), [withCard])
+    assert.equal((await list('balance=positive&expiry=soon&offset=1')).total, 1)
+    assert.equal((await list('balance=positive&expiry=soon&offset=1')).data.length, 0)
+    assert.deepEqual((await list('balance=empty&expiry=none')).data.map((row: any) => row.username), [noCard])
+    await db.query("UPDATE cards SET expires_at = now() - interval '1 minute' WHERE account_id = $1", [id])
+    assert.equal((await list('expiry=soon')).total, 0)
+    assert.equal((await list('expiry=expired')).total, 1)
+  })
+
   test('注册需要确认密码一致，用户名唯一（不区分大小写）', async () => {
     const mismatch = await call('POST', '/v1/client/register', { body: { username: 'alice', password: 'password-123', passwordConfirm: 'password-124', device: deviceA } })
     assert.equal(mismatch.json.error.code, 'password_mismatch')

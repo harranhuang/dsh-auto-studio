@@ -62,14 +62,15 @@ const targets = [
     replacements: [
       [
         "  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))",
-        "  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))\n    .filter(packagePath => packagePath !== 'packages/product/ent-bundle')",
+        "  const packages = workspacePackageGlobs(globSync(['vendor/*/package.json', 'packages/*/*/package.json'], { cwd: import.meta.dirname }))\n    .filter(packagePath => packagePath !== 'packages/product/ent-bundle' && packagePath !== 'packages/experimental/inspector')",
       ],
     ],
   },
   {
-    file: 'packages/util/official-bundles/src/bundles.ts',
+    file: 'apps/desktop/src/project-manager.ts',
     replacements: [
-      ["bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],", "bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@dsh-auto-studio/ent-bundle'],"],
+      ['      createPluginProfile(this.paths.profile)', "      initProfile(this.paths.profile, [...WEB_PROFILE.bundles, '@dsh-auto-studio/ent-bundle'])"],
+      ['sanitizeProfile(\'dsh\', this.paths.profile, WEB_PROFILE.bundles)', "sanitizeProfile('dsh', this.paths.profile, [...WEB_PROFILE.bundles, '@dsh-auto-studio/ent-bundle'])"],
     ],
   },
   {
@@ -116,14 +117,29 @@ const targets = [
   {
     file: 'apps/desktop/scripts/electron-builder-config.mjs',
     replacements: [
+      ['      dshDesktopAppId: appId,', "      name: 'chengguo-ai-studio',\n      author: { name: '橙果AI' },\n      dshDesktopAppId: appId,"],
       ["protocols: [{ name: 'DeepSeek Harness', schemes: ['dsh'] }]", "protocols: [{ name: '橙果AI', schemes: ['chengguo'] }]"],
       ["productName: 'DeepSeek Harness'", "productName: '橙果AI'"],
+      ["      uninstallDisplayName: '${productName}',", "      shortcutName: '橙果AI 工作台',\n      uninstallDisplayName: '${productName}',"],
       ['artifactName: `deepseek-harness-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`', 'artifactName: `chengguo-ai-\\${version}-\\${os}-\\${arch}${output.suffix}.\\${ext}`'],
       ["category: 'public.app-category.developer-tools'", "category: 'public.app-category.productivity'"],
       ['DeepSeek Harness uses your microphone to transcribe speech into message drafts.', '橙果AI使用麦克风把语音转写为输入草稿。'],
       // --dir 模式不生成 NSIS 安装包，跳过编译 window-frame.dll（需要 VC++ Build Tools）
       ["      if (resolvedPlatform !== 'win32') return true\n      await promisify(execFile)('powershell.exe',",
        "      if (resolvedPlatform !== 'win32') return true\n      // chengguo: --dir builds no NSIS installer, so skip compiling the installer UI helper (needs VC++ Build Tools)\n      if (process.argv.includes('--dir')) return true\n      await promisify(execFile)('powershell.exe',"],
+    ],
+  },
+  {
+    file: 'apps/desktop/installer/uninstall.nsh',
+    replacements: [
+      ["  ; The installer runs an older uninstaller with /KEEP_APP_DATA when replacing it from another directory.", "  ; Electron registers this protocol for the current user on launch.\n  ReadRegStr $R0 HKCU \"Software\\Classes\\chengguo\\shell\\open\\command\" \"\"\n  ${If} $R0 == '\"$INSTDIR\\${APP_EXECUTABLE_FILENAME}\" \"%1\"'\n    DeleteRegKey HKCU \"Software\\Classes\\chengguo\"\n  ${EndIf}\n  ; The installer runs an older uninstaller with /KEEP_APP_DATA when replacing it from another directory."],
+      ['  StrCpy $UnTarget "$APPDATA\\${PRODUCT_FILENAME}"\n  Call un.RemoveData', '  ; Electron stores this edition under APP_PACKAGE_NAME. The display name is shared with older products.'],
+    ],
+  },
+  {
+    file: 'apps/desktop/scripts/desktop-build-paths.mjs',
+    replacements: [
+      ["    unsignedArtifacts: join(root, 'unsigned-artifacts'),", "    unsignedArtifacts: target === 'win-x64' && environment.CHENGGUO_WINDOWS_OUTPUT_ROOT\n      ? join(resolve(environment.CHENGGUO_WINDOWS_OUTPUT_ROOT), target, 'unsigned-artifacts')\n      : join(root, 'unsigned-artifacts'),"],
     ],
   },
   {
@@ -169,17 +185,19 @@ const targets = [
   {
     file: 'apps/desktop/src/main.ts',
     replacements: [
+      ['let focusPrimaryWindow = (): void => {}', "if (app.isPackaged) process.env.DSH_HOME ??= join(app.getPath('appData'), 'ChengguoAI', 'Harness')\nlet focusPrimaryWindow = (): void => {}"],
       ["applicationName: 'DeepSeek Harness'", "applicationName: '橙果AI'"],
+      ["let windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('userData'))", "if (app.isPackaged) process.env.CHENGGUO_DESKTOP_VERSION = app.getVersion()\nlet windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('userData'))"],
       ["detail: formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() }),", "detail: `${formatDesktopMessage(locale.messages.aboutVersion, { version: app.getVersion() })}\\n基于 DeepSeek Harness 构建`,"],
       ["app.setAsDefaultProtocolClient('dsh')", "app.setAsDefaultProtocolClient('chengguo')"],
       ["url === 'dsh://open' || url === 'dsh://open/'", "url === 'chengguo://open' || url === 'chengguo://open/'"],
-      ['analyticsEnabled = await welcomeBackend.analyticsEnabled().catch(() => false)', 'analyticsEnabled = false'],
+      ['welcomeBackend = connectDesktopWelcome(ready.url, cookie)\n        analyticsEnabled = await welcomeBackend.analyticsEnabled().catch(() => false)', 'welcomeBackend = connectDesktopWelcome(ready.url, cookie)\n        analyticsEnabled = false'],
       ["if (!reportedLaunch) { reportedLaunch = true; void track('desktop_app_launch', {}) }", 'if (!reportedLaunch) reportedLaunch = true'],
       ['stopAccount = accountBackend.watch(', 'stopAccount = false ? accountBackend.watch('],
       ['}, (enabled) => { analyticsEnabled = enabled })', '}, (enabled) => { analyticsEnabled = enabled }) : undefined'],
       ['const state = await readWelcomeState()', "const state = { loggedIn: false, hasApiKey: false, writable: false, localePreference: null, themePreference: 'system' as const }"],
       ['if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {', 'if (false) {'],
-      ['return (await readWelcomeState()).hasApiKey', 'return false'],
+      ['ipcMain.handle(DESKTOP_IPC.onboardingApiKey, async (event) => {\n    assertProductSender(event)\n    return (await readWelcomeState()).hasApiKey', 'ipcMain.handle(DESKTOP_IPC.onboardingApiKey, async (event) => {\n    assertProductSender(event)\n    return false'],
     ],
   },
   {
@@ -215,6 +233,10 @@ console.log(`${write ? 'copied' : 'would copy'}: packages/product/ent-bundle`)
 for (const target of targets) {
   const file = path.join(upstreamRoot, target.file)
   let source = await readFile(file, 'utf8')
+  if (target.file === 'tsdown.config.ts') {
+    // 早期工作树只排除了产品 bundle，重新应用时统一生成当前构建过滤器。
+    source = source.replace(/^    \.filter\(packagePath => packagePath !== 'packages\/product\/ent-bundle'\)\r?\n/gm, '')
+  }
   for (const [from, to] of target.replacements) {
     if (source.includes(to)) continue
     if (!source.includes(from)) throw new Error(`${target.file}: expected text not found: ${from}`)

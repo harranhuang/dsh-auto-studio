@@ -56,7 +56,7 @@ async function boundSkillId(projectId, familyId) {
   const family = SKILL_FAMILIES.find(item => item.id === familyId)
   const bound = project.skills?.[familyId]
   const tier = family?.tiers.find(item => item.skillId === bound?.skillId && item.stage === 'available' && item.delivery === 'cloud')
-  if (!tier) throw new Error(`no cloud skill is enabled for 「${family?.name ?? familyId}」; ask the user to enable one in 官方技能`)
+  if (!tier) throw new Error(`请在「官方技能」里为本项目启用「${family?.name ?? familyId}」的一个档位，再运行技能。`)
   return tier.skillId
 }
 
@@ -75,10 +75,10 @@ async function buildContext({ projectId, stage, doc, shots, includeSource }) {
   const asked = Array.isArray(shots) ? shots.map(String) : []
   const known = new Set(doc.shots.map(shot => shot.id))
   const unknown = asked.filter(id => !known.has(id))
-  if (unknown.length) throw new Error(`unknown shot id(s): ${unknown.join(', ')}`)
+  if (unknown.length) throw new Error(`请核对镜头编号，项目中找不到这些镜头： ${unknown.join(', ')}`)
   const wanted = new Set(asked)
   const pool = doc.shots.filter(shot => (wanted.size ? wanted.has(shot.id) : !(shot.image_prompt && shot.negative_prompt && shot.video_prompt)))
-  if (pool.length === 0) throw new Error('every shot already has all three prompts; pass shots to regenerate specific ones')
+  if (pool.length === 0) throw new Error('所有镜头的三类提示词都已齐全。如需重写，请指定镜头编号。')
   const batch = pool.slice(0, MAX_BATCH)
   const rows = batch.map(({ id, scene_id, duration_seconds, framing, camera, action, dialogue, characters }) => ({ id, scene_id, duration_seconds, framing, camera, action, dialogue, characters }))
   return {
@@ -116,30 +116,30 @@ async function keepRaw(projectId, stage, text) {
 
 export async function runDramaSkill({ projectId, stage, instruction, shots, includeSource, confirmReplace }) {
   const spec = SKILL_STAGES[stage]
-  if (!spec) throw new Error(`stage must be one of ${Object.keys(SKILL_STAGES).join(', ')}`)
+  if (!spec) throw new Error(`请选择一个有效的技能阶段： ${Object.keys(SKILL_STAGES).join(', ')}`)
   const state = await drama.readState(projectId)
   if (drama.STAGE_ORDER.indexOf(state.stage) < drama.STAGE_ORDER.indexOf(spec.from)) {
-    throw new Error(`the ${spec.label} skill runs from stage ${spec.from}; the project is at ${state.stage}. Advance with ent_drama_stage_set after the user approves the required gate.`)
+    throw new Error(`「${spec.label}」从 ${spec.from} 阶段开放，当前为 ${state.stage}。请先审阅并批准前一阶段成果，再推进项目。`)
   }
   const task = String(instruction ?? '').trim() || DEFAULT_TASK[stage]
-  if (task.length > 4000) throw new Error('instruction is too long (max 4000 characters)')
+  if (task.length > 4000) throw new Error('请把本次任务说明缩短至 4000 字符以内。')
   const doc = await drama.readStoryboard(projectId)
   if (stage === 'storyboard' && doc.shots.length > 0 && confirmReplace !== true) {
-    throw new Error(`the storyboard already has ${doc.shots.length} shots. Change single shots with ent_drama_shot_update / ent_drama_shot_add; pass confirmReplace=true only if the user asked to regenerate the whole storyboard (all shot prompts are dropped).`)
+    throw new Error(`分镜已有 ${doc.shots.length} 个镜头。请指定要改的镜头。整表重写会清除所有镜头提示词，须由用户明确确认后再传 confirmReplace=true。`)
   }
   const skillId = await boundSkillId(projectId, spec.family)
   const client = cloudClient()
-  if (typeof client?.runSkill !== 'function') throw new Error('cloud client is not available')
+  if (typeof client?.runSkill !== 'function') throw new Error('云端服务尚未就绪，请回到工作台检查连接后重试。')
   const built = await buildContext({ projectId, stage, doc, shots, includeSource })
-  if (task.length + built.context.length > MAX_CHARS) throw new Error('the project content is too long for one run; shorten the source or script first')
+  if (task.length + built.context.length > MAX_CHARS) throw new Error('素材和剧本过长，请缩短文本或拆分任务再试。')
   const result = await client.runSkill({ skillId, stage, instruction: task, context: built.context })
   const text = typeof result?.text === 'string' ? result.text : ''
-  if (!text) throw new Error('the cloud returned no result')
+  if (!text) throw new Error('云端没有返回生成结果，请先查看用量记录再决定是否重试。')
   const summary = { stage, skill: skillId, model: result.model, chargedYuan: result.chargedYuan, tokens: { input: result.usage?.inputTokens, output: result.usage?.outputTokens } }
   try {
     return { ...summary, ...(await applyResult({ projectId, stage, text, built })) }
   } catch (error) {
     const kept = await keepRaw(projectId, stage, text).catch(() => null)
-    throw new Error(`${error?.message ?? error}${kept ? ` (the generated result was kept at ${kept}; this run was already billed)` : ''}`)
+    throw new Error(`${error?.message ?? error}${kept ? `。本次生成已计费，原文保存在 ${kept}，可在项目中找回。` : ''}`)
   }
 }

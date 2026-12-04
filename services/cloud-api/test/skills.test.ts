@@ -137,9 +137,12 @@ describe('云端技能执行', () => {
   })
 
   test('按实际用量结算：1000 输入 × 2 + 500 输出 × 8 = 0.006 元', async () => {
+    const skillCount = async () => (await admin('GET', '/overview')).json.usage24h.skillCalls
+    const count = await skillCount()
     const start = Number(await balance(user.token))
     const result = await run(user.token, task)
     assert.equal(result.json.chargedYuan, '0.006')
+    assert.equal(await skillCount(), count + 1)
     assert.equal(Number((start - Number(await balance(user.token))).toFixed(6)), 0.006)
     const usage = await admin('GET', `/usage?account=${user.id}`)
     assert.equal(usage.json.data[0].status, 'succeeded')

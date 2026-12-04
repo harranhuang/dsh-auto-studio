@@ -7,12 +7,22 @@ import { CARD_TYPE_LABEL, CardStatus, GatewayTag, relative, time, yuan } from '.
 import { api } from '../providers'
 
 export function AccountsPage() {
-  const { tableProps, setFilters } = useTable({ resource: 'accounts', pagination: { pageSize: 20 }, syncWithLocation: false })
+  const { tableProps, setFilters, setCurrentPage } = useTable({ resource: 'accounts', pagination: { pageSize: 20 }, syncWithLocation: false })
+  const setFilter = (field: string, value: string) => {
+    setFilters([{ field, operator: 'eq', value }], 'merge')
+    setCurrentPage(1)
+  }
   const [openId, setOpenId] = useState<string | null>(null)
   return (
     <>
-      <Space style={{ marginBottom: 16 }}>
-        <Input.Search placeholder="用户名或账户 ID" allowClear style={{ width: 280 }} onSearch={value => setFilters([{ field: 'q', operator: 'eq', value }], 'replace')} />
+      <Space style={{ marginBottom: 16 }} wrap>
+        <Input.Search placeholder="用户名或账户 ID" allowClear style={{ width: 240 }} onSearch={value => setFilter('q', value.trim())} />
+        <Select aria-label="余额筛选" defaultValue="" onChange={value => setFilter('balance', value)} options={[
+          { value: '', label: '全部余额' }, { value: 'positive', label: '有余额' }, { value: 'empty', label: '零或负余额' },
+        ]} />
+        <Select aria-label="授权期限筛选" defaultValue="" onChange={value => setFilter('expiry', value)} options={[
+          { value: '', label: '全部期限' }, { value: 'soon', label: '7 天内到期' }, { value: 'expired', label: '已到期' }, { value: 'none', label: '无当前授权卡' },
+        ]} />
       </Space>
       <Table {...tableProps} rowKey="id" size="middle" onRow={row => ({ onClick: () => setOpenId(String(row.id)), style: { cursor: 'pointer' } })}
         columns={[

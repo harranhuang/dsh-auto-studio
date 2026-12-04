@@ -44,7 +44,7 @@ try {
   await rejects(() => stage('D1'), /requires G0/, 'D1 needs G0')
   await rejects(() => gate('G0'), /unfilled/, 'G0 blocked by placeholders')
   await rejects(() => drama.saveCast({ projectId: id, scenes: [] }), /belongs to stage D2/, 'cast before D2')
-  await rejects(() => save('story', '# 只有一行'), /template structure/, 'skeleton must be kept')
+  await rejects(() => save('story', '# 只有一行'), /保留小标题和字段名/, 'skeleton must be kept')
   const story = (await read('story')).content.replaceAll('待填写', '已填')
   await save('story', story)
   await gate('G0')
@@ -207,7 +207,7 @@ try {
   const pid = made.project.id
   const approve = name => drama.approveGate({ projectId: pid, gate: name, approvedBy: by })
   const go = name => drama.setStage({ projectId: pid, stage: name })
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'script' }), /runs from stage D1/, 'script before D1')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'script' }), /从 D1 阶段开放/, 'script before D1')
   await drama.saveSource({ projectId: pid, content: '素材：奶奶的小抄。' })
   const storyRun = await runDramaSkill({ projectId: pid, stage: 'story' })
   assert.equal(storyRun.skill, 'howhow-gpt-drama')
@@ -229,7 +229,7 @@ try {
   assert.equal(built.shots[0].id, 'E001-S01-SH001')
   assert.equal(built.shots[19].id, 'E001-S02-SH020')
   assert.deepEqual(built.shots[1].characters, ['C02'])
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'storyboard' }), /already has 20 shots/, 'no silent regenerate')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'storyboard' }), /已有 20 个镜头/, 'no silent regenerate')
   await approve('G2')
   await go('D3')
   const firstRun = await runDramaSkill({ projectId: pid, stage: 'prompts' })
@@ -239,16 +239,16 @@ try {
   assert.equal(secondRun.applied, 4)
   assert.equal(secondRun.remaining, 0)
   assert.deepEqual([firstRun.notReturned, secondRun.notReturned], [[], []])
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts' }), /already has all three/, 'nothing left to write')
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S09-SH999'] }), /unknown shot id/, 'unknown shot')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts' }), /三类提示词都已齐全/, 'nothing left to write')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S09-SH999'] }), /找不到这些镜头/, 'unknown shot')
   assert.equal((await drama.checkDrama({ projectId: pid, requirePrompts: true })).errors, 0)
   assert.equal((await drama.readState(pid)).gates.G2.approved, true, 'prompt runs leave the storyboard gate alone')
   broken = true
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /kept at runs/, 'unparsable result is kept, not lost')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /原文保存在 runs/, 'unparsable result is kept, not lost')
   broken = false
   assert.equal((await readdir(path.join(tmp, pid, 'runs'))).length, 1)
   setCloudClient(undefined)
-  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /cloud client is not available/, 'needs the cloud client')
+  await rejects(() => runDramaSkill({ projectId: pid, stage: 'prompts', shots: ['E001-S01-SH001'] }), /云端服务尚未就绪/, 'needs the cloud client')
   ok('cloud skill run: results land in the project, only a summary returns, 16-shot batches, no silent regenerate, raw result kept on parse failure')
 
   // 8) 薄壳：云端技能在客户端包里只有一个很小的 SKILL.md，没有分册、脚本或示例

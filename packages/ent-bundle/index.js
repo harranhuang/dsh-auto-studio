@@ -54,7 +54,7 @@ export const inject = {
   agentDefaultModel: { required: false },
 }
 
-const APP_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+const APP_VERSION = process.env.CHENGGUO_DESKTOP_VERSION || JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 const API_PREFIX = '/api/ent-studio'
 const MAX_BODY = 2_000_000

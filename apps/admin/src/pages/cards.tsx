@@ -86,7 +86,8 @@ export function CardsPage() {
         ]} scroll={{ x: 1500 }} />
       <CreateModal open={createOpen} onClose={() => setCreateOpen(false)} onDone={(result) => { setGenerated(result); refresh() }} />
       <Modal title={`已生成 ${generated?.codes.length ?? 0} 张${CARD_TYPE_LABEL[generated?.cardType ?? ''] ?? ''}`} open={Boolean(generated)} onCancel={() => setGenerated(null)} footer={[
-        <Button key="download" onClick={() => download(generated!)}>下载 TXT</Button>,
+        <Button key="csv" onClick={() => download(generated!, 'csv')}>下载 CSV</Button>,
+        <Button key="download" onClick={() => download(generated!, 'txt')}>下载 TXT</Button>,
         <Button key="close" type="primary" onClick={() => setGenerated(null)}>完成</Button>,
       ]}>
         <Typography.Paragraph type="secondary">卡密明文请立即下载或复制交付给销售。之后也可以在列表里对未激活的卡“查看明文”。</Typography.Paragraph>
@@ -98,11 +99,13 @@ export function CardsPage() {
   )
 }
 
-function download(result: { codes: string[]; cardType: string }) {
-  const blob = new Blob([`${result.codes.join('\r\n')}\r\n`], { type: 'text/plain;charset=utf-8' })
+function download(result: { codes: string[]; cardType: string }, format: 'txt' | 'csv') {
+  const type = CARD_TYPE_LABEL[result.cardType]
+  const rows = format === 'csv' ? ['卡密,卡类型', ...result.codes.map(code => `${code},${type}`)] : result.codes
+  const blob = new Blob([format === 'csv' ? '\uFEFF' : '', rows.join('\r\n'), '\r\n'], { type: format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8' })
   const link = document.createElement('a')
   link.href = URL.createObjectURL(blob)
-  link.download = `橙果AI-${CARD_TYPE_LABEL[result.cardType]}-${result.codes.length}张-${new Date().toISOString().slice(0, 10)}.txt`
+  link.download = `橙果AI-${type}-${result.codes.length}张-${new Date().toISOString().slice(0, 10)}.${format}`
   link.click()
   URL.revokeObjectURL(link.href)
 }

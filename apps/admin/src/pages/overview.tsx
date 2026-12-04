@@ -19,7 +19,8 @@ export function OverviewPage() {
         <Col xs={12} md={6}><Card><Statistic title="日 / 周 / 月活跃" value={`${data.dau} / ${data.wau} / ${data.mau}`} /></Card></Col>
       </Row>
       <Row gutter={[16, 16]}>
-        <Col xs={12} md={6}><Card><Statistic title="24 小时调用" value={usage.calls} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时文本调用（已结束）" value={usage.calls} /></Card></Col>
+        <Col xs={12} md={6}><Card><Statistic title="24 小时云端技能调用（含进行中）" value={usage.skillCalls ?? '—'} /></Card></Col>
         <Col xs={12} md={6}><Card><Statistic title="24 小时成功率" value={usage.successRate === null ? '—' : `${(usage.successRate * 100).toFixed(1)}%`} /></Card></Col>
         <Col xs={12} md={6}><Card><Statistic title="24 小时扣费" value={`¥${usage.chargedYuan}`} /></Card></Col>
         <Col xs={12} md={6}><Card><Statistic title="24 小时上游成本（估）" value={`¥${usage.costYuan}`} /></Card></Col>

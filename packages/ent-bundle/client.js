@@ -68,7 +68,9 @@ window.__ModuleLoader__.load({
     const cloudStore = { value: null, listeners: new Set(), timer: null }
     async function refreshCloud() {
       try {
-        const json = await fetch('/api/ent-studio/cloud/status').then(response => response.json())
+        const response = await fetch('/api/ent-studio/cloud/status')
+        const json = await response.json()
+        if (!response.ok || !json.cloud) throw new Error('读取授权状态失败')
         cloudStore.value = json
       } catch {
         cloudStore.value = { ok: false, cloud: { locked: true, lockReason: 'offline', error: '本机服务未响应' } }
@@ -112,8 +114,8 @@ window.__ModuleLoader__.load({
       }, props.children)
     }
 
-    function SignIn() {
-      const [mode, setMode] = React.useState('login')
+    function SignIn({ cardCode, onCardCode }) {
+      const [mode, setMode] = React.useState('register')
       const [username, setUsername] = React.useState('')
       const [password, setPassword] = React.useState('')
       const [confirm, setConfirm] = React.useState('')
@@ -122,6 +124,7 @@ window.__ModuleLoader__.load({
       const submit = async () => {
         if (busy) return
         setError('')
+        if (mode === 'register' && !cardCode.trim()) return setError('请输入购买的卡密')
         if (!username.trim() || !password) return setError('请输入用户名和密码')
         if (mode === 'register' && password !== confirm) return setError('两次输入的密码不一致')
         setBusy(true)
@@ -132,30 +135,34 @@ window.__ModuleLoader__.load({
       return h('div', null,
         h('div', { style: { display: 'flex', gap: 4, marginBottom: 20, background: C.code, borderRadius: 9, padding: 3 } },
           ['login', 'register'].map(item => h('button', {
-            key: item, onClick: () => { setMode(item); setError('') },
+            key: item, onClick: () => { setMode(item); setError(''); if (item === 'login') onCardCode('') },
             style: { flex: 1, padding: '7px 0', fontSize: 13, borderRadius: 7, border: 'none', cursor: 'pointer', background: mode === item ? '#fff' : 'transparent', color: mode === item ? C.ink : C.muted, fontWeight: mode === item ? 650 : 400, boxShadow: mode === item ? '0 1px 3px rgba(0,0,0,.08)' : 'none' },
-          }, item === 'login' ? '登录' : '注册'))),
-        h(LockField, { label: '用户名', value: username, onChange: setUsername, autoFocus: true, autoComplete: 'username', onEnter: submit, placeholder: mode === 'register' ? '3–32 位，中英文、数字、下划线' : '' }),
+          }, item === 'login' ? '已有账户登录' : '首次使用 · 卡密注册'))),
+        mode === 'register' ? h(LockField, { label: '卡密', value: cardCode, onChange: onCardCode, mono: true, autoFocus: true, placeholder: '输入购买的卡密' }) : null,
+        h(LockField, { label: '用户名', value: username, onChange: setUsername, autoFocus: mode === 'login', autoComplete: 'username', onEnter: submit, placeholder: mode === 'register' ? '3–32 位，中英文、数字、下划线' : '' }),
         h(LockField, { label: '密码', type: 'password', value: password, onChange: setPassword, autoComplete: mode === 'login' ? 'current-password' : 'new-password', onEnter: submit, placeholder: mode === 'register' ? '至少 8 位' : '' }),
         mode === 'register' ? h(LockField, { label: '确认密码', type: 'password', value: confirm, onChange: setConfirm, autoComplete: 'new-password', onEnter: submit }) : null,
         error ? h('div', { style: { color: C.danger, fontSize: 12.5, margin: '2px 0 10px' } }, error) : null,
-        h(LockButton, { onClick: submit, disabled: busy }, busy ? '请稍候…' : mode === 'login' ? '登录' : '注册并登录'))
+        h(LockButton, { onClick: submit, disabled: busy }, busy ? '请稍候…' : mode === 'login' ? '登录' : '注册并继续激活'))
     }
 
     function Activate(props) {
-      const [code, setCode] = React.useState('')
+      const [code, setCode] = React.useState(props.initialCode || '')
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
       const submit = async () => {
         if (busy || !code.trim()) return
         setBusy(true); setError('')
-        try { await cloudPost('activate', { code }) } catch (err) { setError(errText(err)) } finally { setBusy(false) }
+        try {
+          await cloudPost('activate', { code })
+          props.onActivated()
+        } catch (err) { setError(errText(err)) } finally { setBusy(false) }
       }
       return h('div', null,
         h(LockField, { label: '卡密', value: code, onChange: setCode, autoFocus: true, mono: true, onEnter: submit, placeholder: 'CG-XXXX-XXXX-XXXX-XXXX' }),
         error ? h('div', { style: { color: C.danger, fontSize: 12.5, margin: '2px 0 10px' } }, error) : null,
         h(LockButton, { onClick: submit, disabled: busy || !code.trim() }, busy ? '正在激活…' : '激活'),
-        h(LockButton, { secondary: true, onClick: () => cloudPost('logout').catch(() => {}) }, '退出登录（' + (props.username ?? '') + '）'))
+        h(LockButton, { secondary: true, onClick: () => { props.clearCode(); void cloudPost('logout').catch(() => {}) } }, '退出登录（' + (props.username ?? '') + '）'))
     }
 
     function Offline() {
@@ -165,17 +172,19 @@ window.__ModuleLoader__.load({
     }
 
     /** 全窗口锁屏：盖住会话、侧栏和工作台。解锁后自动消失。 */
-    function LockOverlay() {
+    function LockOverlay({ onActivated }) {
       const state = useCloud()
       const cloud = state?.cloud
-      if (!cloud || !cloud.locked) return null
-      const reason = cloud.lockReason ?? 'offline'
-      const [title, hint] = reason === 'signed-out' ? ['登录橙果AI', '使用橙果AI账户登录；还没有账户可以直接注册。'] : (LOCK_TEXT[reason] ?? LOCK_TEXT.offline)
+      const [cardCode, setCardCode] = React.useState('')
+      React.useEffect(() => { if (cloud?.locked === false) setCardCode('') }, [cloud?.locked])
+      if (cloud?.locked === false) return null
+      const reason = cloud ? cloud.lockReason ?? 'offline' : 'starting'
+      const [title, hint] = reason === 'signed-out' ? ['欢迎使用橙果AI', '首次使用请填写卡密并注册账户，下一步确认绑定本机。'] : (LOCK_TEXT[reason] ?? LOCK_TEXT.offline)
       const body = reason === 'starting' ? h(Muted, null, '请稍候…')
-        : reason === 'signed-out' ? h(SignIn)
+        : reason === 'signed-out' ? h(SignIn, { cardCode, onCardCode: setCardCode })
         : reason === 'offline' ? h(Offline)
         : reason === 'account-disabled' ? h(LockButton, { secondary: true, onClick: () => cloudPost('logout').catch(() => {}) }, '退出登录')
-        : h(Activate, { username: cloud.account?.username })
+        : h(Activate, { username: cloud.account?.username, initialCode: cardCode, clearCode: () => setCardCode(''), onActivated })
       return h('div', { role: 'dialog', 'aria-modal': true, 'aria-label': title, style: { position: 'fixed', inset: 0, zIndex: 2147483000, display: 'grid', placeItems: 'center', background: 'linear-gradient(135deg, #fff7ed 0%, #fffaf3 50%, #ffedd5 100%)', fontFamily: '"Microsoft YaHei UI", "Noto Sans SC", sans-serif' } },
         h('div', { style: { width: 380, maxWidth: 'calc(100vw - 40px)', background: '#fff', borderRadius: 16, padding: '30px 30px 26px', boxShadow: '0 18px 50px rgba(150,80,20,.14)' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 22 } },
@@ -183,7 +192,7 @@ window.__ModuleLoader__.load({
             h('div', null, h('div', { style: { fontSize: 18, fontWeight: 760, color: C.ink } }, '橙果AI'), h('div', { style: { fontSize: 11, color: C.muted } }, '文娱创作 Agent 工作台'))),
           h('div', { style: { fontSize: 17, fontWeight: 700, color: C.ink, marginBottom: 6 } }, title),
           hint ? h('div', { style: { fontSize: 12.5, color: C.muted, lineHeight: 1.65, marginBottom: 18 } }, hint) : null,
-          cloud.entitlement?.card ? h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 14 } }, '当前卡：' + (cloud.entitlement.card.label ?? '') + ' · 到期 ' + time(cloud.entitlement.card.expiresAt)) : null,
+          cloud?.entitlement?.card ? h('div', { style: { fontSize: 12, color: C.muted, marginBottom: 14 } }, '当前卡：' + (cloud.entitlement.card.label ?? '') + ' · 到期 ' + time(cloud.entitlement.card.expiresAt)) : null,
           body,
           reason === 'offline' && cloud.error ? h('div', { style: { fontSize: 11, color: C.muted, marginTop: 12 } }, cloud.error) : null))
     }
@@ -1250,17 +1259,18 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'workspaces'],
+      inject: ['slots', 'sessions', 'workspaces', 'layout'],
       apply(ctx) {
         const sessions = ctx.get('sessions')
         const workspaces = ctx.get('workspaces')
         const ProductPage = () => h(Page, { sessions, workspaces })
+        const ProductLock = () => h(LockOverlay, { onActivated: () => ctx.get('layout').selectPanel(PANEL_ID) })
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark', id: 'chengguo-brand-mark' }, ProductBrandMark))
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name', id: 'chengguo-brand-name' }, ProductBrandName))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 30, label: PANEL_LABEL }, EntIcon))
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID }, ProductPage))
         // 授权锁屏覆盖整个窗口（会话、侧栏、工作台），未授权时什么都不能用。
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'chengguo-lock' }, LockOverlay))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'chengguo-lock' }, ProductLock))
       },
     }
   },

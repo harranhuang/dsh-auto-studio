@@ -126,7 +126,7 @@ try {
   }
   await rejects(() => novel.setStage({ projectId: id, stage: 'S1' }), /requires G0/, 'stage without gate')
   await rejects(() => fill('concepts'), /belongs to stage S1/, 'artifact ahead of its stage')
-  await rejects(() => novel.saveArtifact({ projectId: id, artifact: 'brief', content: '# 立项单\n\n## 核心梗\n自由格式' }), /template structure/, 'artifact must keep the template structure')
+  await rejects(() => novel.saveArtifact({ projectId: id, artifact: 'brief', content: '# 立项单\n\n## 核心梗\n自由格式' }), /保留小标题和字段名/, 'artifact must keep the template structure')
   const tools = new Map((await load('preset.js')).TOOL_DEFS.map(tool => [tool.name, tool]))
   await rejects(() => tools.get('ent_novel_create').execute({ title: '另一部', length: 'short', style: 'zhihu' }), /already active/, 'no duplicate project while one is active')
   await rejects(() => novel.saveSceneCandidate({ projectId: id, scene: 1, content: 'x' }), /starts at S4/, 'prose before S4')

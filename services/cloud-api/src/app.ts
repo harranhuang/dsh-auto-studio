@@ -515,6 +515,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         expired: await one(`SELECT count(*)::int FROM cards WHERE status = 'active' AND expires_at <= now()`),
       },
       usage24h: {
+        skillCalls: await one(`SELECT count(*)::int FROM usage_events WHERE created_at > now() - interval '24 hours' AND kind = 'text' AND purpose LIKE 'skill:%'`),
         calls: usage.calls, successRate: usage.calls ? Number((usage.ok / usage.calls).toFixed(4)) : null,
         chargedYuan: microToYuan(Number(usage.charged)), costYuan: microToYuan(Number(usage.cost)),
         inputTokens: Number(usage.input), outputTokens: Number(usage.output),
@@ -541,17 +542,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const q = request.query as Record<string, string>
     const { limit, offset } = paging(q)
     const params: unknown[] = []
-    let where = ''
-    if (q.q) { params.push(`%${q.q.toLowerCase()}%`); where = `WHERE lower(a.username) LIKE $1 OR a.id = $${params.push(q.q)}` }
+    const filters: string[] = []
+    if (q.q) filters.push(`(lower(a.username) LIKE $${params.push(`%${q.q.toLowerCase()}%`)} OR a.id = $${params.push(q.q)})`)
+    if (q.balance === 'positive') filters.push('a.balance > 0')
+    if (q.balance === 'empty') filters.push('a.balance <= 0')
+    if (q.expiry === 'soon') filters.push("c.expires_at > now() AND c.expires_at <= now() + interval '7 days'")
+    if (q.expiry === 'expired') filters.push('c.expires_at <= now()')
+    if (q.expiry === 'none') filters.push('c.id IS NULL')
+    const from = `FROM accounts a LEFT JOIN LATERAL (
+      SELECT id, card_type, expires_at, device_fingerprint FROM cards
+      WHERE account_id = a.id AND status = 'active' ORDER BY activated_at DESC LIMIT 1
+    ) c ON true`
+    const where = filters.length ? 'WHERE ' + filters.join(' AND ') : ''
     const rows = (await db.query(
       `SELECT a.id, a.username, a.balance, a.gateway_mode, a.status, a.note, a.created_at, a.last_seen_at,
               c.card_type, c.expires_at, c.device_fingerprint IS NOT NULL AS device_bound,
               (SELECT count(*)::int FROM devices d WHERE d.account_id = a.id) AS devices
-         FROM accounts a
-         LEFT JOIN LATERAL (SELECT * FROM cards WHERE account_id = a.id AND status = 'active' ORDER BY activated_at DESC LIMIT 1) c ON true
-         ${where} ORDER BY a.created_at DESC LIMIT ${limit} OFFSET ${offset}`, params,
+         ${from} ${where} ORDER BY a.created_at DESC, a.id LIMIT ${limit} OFFSET ${offset}`, params,
     )).rows
-    const total = Number((await db.query(`SELECT count(*)::int AS n FROM accounts a ${where}`, params)).rows[0]!.n)
+    const total = Number((await db.query(`SELECT count(*)::int AS n ${from} ${where}`, params)).rows[0]!.n)
     return { total, data: rows.map(row => ({ ...row, balance_yuan: microToYuan(Number(row.balance)) })) }
   })
 
