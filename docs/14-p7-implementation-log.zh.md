@@ -3,7 +3,7 @@
 > 规范来源：根 `README.md`（第 6 节 P7）
 > 分支：`feat/p7-release`（从 `feat/p6-deliver` 的 `b0b1c65` 切出）
 > 开始日期：2026-12-02
-> 当前状态：方案已定，尚未开始写代码
+> Windows 内测版已通过工程验收，待小说与 AI 漫剧作者试用。第 7 节保留早期排障记录，当前构建方法和完成项以第 8 节为准。
 
 ## 1. 已确认的决定（2026-12-02，用户确认）
 
@@ -49,7 +49,7 @@ pnpm --dir apps/desktop run package:win:x64:unsigned
 无签名包的限制：
 - Windows SmartScreen 会提示"无法验证发布者"，内测用户需要点「更多信息 → 仍要运行」；
 - 自动更新签名验证在 unsigned 模式下跳过，更新源配置不写入安装包；
-- 不能直接升级到后续的签名版本（需要卸载后重装）。
+- 本轮覆盖升级验收使用无签名内测包。签名版发布时还要验证从内测版本迁移。
 
 ### 3.4 首次启动修正
 
@@ -145,7 +145,7 @@ $PNPM --dir apps/desktop run package:win:x64:unsigned -- --build-version 0.2.2-r
 
 注意：`pnpm` 命令要用 `node /c/Users/.../pnpm.cjs` 路径直接调用，不走 corepack shim（corepack 在此机器上因签名验证失败无法下载 pnpm 11.28.5）。
 
-### 7.3 无签名安装包（进行中，2026-12-03）
+### 7.3 无签名安装包早期排障（2026-12-03）
 
 **打包反复失败的原因（已核实的部分）**
 
@@ -158,8 +158,67 @@ $PNPM --dir apps/desktop run package:win:x64:unsigned -- --build-version 0.2.2-r
 
 第五次重试（bsdtar 置前 PATH）通过了 `prepare:packages`，失败在 `runtime:smoke`（`prepare-dsh` 的冒烟检查）：宿主启动成功，前端返回 200，但 `/desktop-smoke` 路由没有返回 `plugin route ready`。根因：白标补丁把 ent-bundle 写进了 `packages/util/official-bundles/src/bundles.ts` 的 `web` profile，冒烟用的临时 profile 也来自这里，ent-bundle 的路由处理拦截或覆盖了冒烟插件的路由注册，导致响应不正确。修法：从 `bundles.ts` 的 `web.bundles` 里移出 ent-bundle（ent-bundle 在 `cordis.patch.yml` 里已以 insert 方式注入，只有冒烟用的临时 profile 才会没有它，真实桌面启动不受影响）。这个改动以及 `prepare-runtime.ts` 的 Electron 跳过改动都已写进 `apply-upstream-brand.mjs`，下次从头打补丁时会自动应用。第六次重试正在进行（日志 `/tmp/p7-pkg6.log`），结果未出。
 
-**待补**：重试结果、产物路径与大小、真机安装验收。完成前不写入「已完成」。
+后续构建在 NSIS 下载阶段遇到超时，使用本机已核验的 NSIS 缓存后恢复。随后发现深层构建目录会使包内 Python 无法加载 lxml 的 DLL，将 Windows 无签名产物输出到短路径后，打包后置冒烟全部通过。
 
 ## 8. P7 完成项清单
 
-（本节待全部完成后补充）
+**Windows x64 内测版 `0.2.2-rc.3.20261204.5`，2026-12-04。** 安装文件为 `chengguo-ai-0.2.2-rc.3.20261204.5-win-x64-unsigned.exe`，共 319,746,184 字节。交付副本的 SHA-256 为 `C835B09B1483D04757AB47972C5FC1E4796C7B8B84ED1703A661E7A4698E5729`。Windows Authenticode 状态为 `NotSigned`。
+
+### 构建目录和命令
+
+在这台机器上，产品 Git 仓库位于工作区的 `.codex-audit-repo`。上游源码位于 `.upstream-source-rc3/deepseek-harness-dsh-v0.2.2-rc.3`，固定版本压缩包位于 `.upstream-cache`。修改产品代码和白标脚本后，先从产品仓库执行以下命令，将产品同步到上游工作树。
+
+```powershell
+$up = (Resolve-Path '../.upstream-source-rc3/deepseek-harness-dsh-v0.2.2-rc.3').Path
+$zip = (Resolve-Path '../.upstream-cache/deepseek-harness-dsh-v0.2.2-rc.3.zip').Path
+node scripts/apply-upstream-brand.mjs $up --archive $zip --write
+```
+
+构建使用 Node 24、pnpm 11.28.5、Windows x64 工具链、上游固定的运行时下载缓存和第 7.1 节的本机打包配置。全新上游工作树先安装工作区依赖。桌面专用 profile 加载橙果AI的产品插件，通用 Web profile 保持可供上游插件冒烟使用。Windows 应用、快捷方式和 Electron 数据目录使用本产品的标识。
+
+从产品仓库继续执行以下 PowerShell 命令。本机的 electron-builder 缓存中已存在以下固定版本。短路径变量仅影响 Windows 无签名构建输出。
+
+```powershell
+$version = '0.2.2-rc.3.20261204.5'
+$env:CHENGGUO_WINDOWS_OUTPUT_ROOT = Join-Path (Resolve-Path '..').Path '.p7-build'
+$cacheRoot = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache'
+$env:ELECTRON_BUILDER_NSIS_DIR = Join-Path $cacheRoot 'nsis/nsis-3.0.4.1'
+$env:ELECTRON_BUILDER_NSIS_RESOURCES_DIR = Join-Path $cacheRoot 'nsis-resources/nsis-resources-3.4.1'
+$env:ELECTRON_BUILDER_RCEDIT_PATH = Join-Path $cacheRoot 'winCodeSign/winCodeSign-2.6.0'
+$env:ELECTRON_BUILDER_7ZIP_PATH = Join-Path $cacheRoot '7zip@1.0.0/7zip-win-x64-a34pt/bin/7za.exe'
+$env:PATH = "$env:SystemRoot\System32;$env:PATH"
+Push-Location $up
+try {
+  pnpm --dir apps/desktop run package:win:x64:unsigned --build-version $version
+  if ($LASTEXITCODE -ne 0) { throw "打包失败，退出码 $LASTEXITCODE" }
+} finally { Pop-Location }
+```
+
+安装程序位于 `.p7-build/win-x64/unsigned-artifacts/`，供内测使用的副本位于工作区的 `安装包/`。Git 分支保存产品代码、上游补丁、测试和说明。
+
+### 工程验收
+
+- [x] 构建工具执行打包前后检查。覆盖包内 Node、原生模块、离线插件安装与移除，以及 DOCX、XLSX、PPTX、PDF、图像转换和电子表格重算。
+- [x] 在本机独立安装目录运行 NSIS，验证当前用户全新安装、从同日第 4 版覆盖升级至第 5 版、保留用户数据卸载及再次安装。覆盖后原卡密授权与小说均可读取，已安装主程序和 `app.asar` 与构建输出哈希一致。卸载会移除本版程序、卸载项和指向本版的 `chengguo://` 协议，隔离目录内的作品仍然保留。
+- [x] 从固定 SHA-256 的上游源码包应用白标脚本，重复应用后核对桌面入口、产品插件配置和打包文件。
+- [x] 工作台先拦截未授权写入。新用户输入卡密、用户名和密码后注册，第二步沿用已填卡密确认绑定本机。已有账户可以直接登录。
+- [x] 在最终安装版的 Windows 原生窗口使用临时账户和测试月卡，点击「激活」后自动打开创作工作台。直接创建小说《河对岸的信》，驾驶舱显示 S0 立项，打开「官方技能」后可见本项目已启用的通用版。
+- [x] 注册、激活、读余额、创建小说项目、打开技能市场、运行漫剧故事技能并把结果保存到项目，重启后可恢复授权、项目和余额。安装版使用本机内存云端和模拟模型，期间真实网关调用与费用均为零。
+- [x] 后台可批量导出带 UTF-8 BOM 的卡密 CSV，可组合筛选余额和到期时间，并查看近 24 小时云端技能调用数。浏览器实测生成两张月卡并下载，核对卡号唯一、卡类型正确，核验筛选的账户和空结果。
+- [x] 云端自动测试 84 项通过。使用本机 ffmpeg 运行项目回归，覆盖小说、漫剧、图像、视频任务、媒体拼装及缺失镜头处理。管理后台生产构建和云端 TypeScript 检查通过。
+
+从产品仓库复跑安装版验收时，传入**已安装的应用**路径。脚本启动仅监听回环地址的临时云端，使用独立的项目目录和一次性账户。
+
+```powershell
+node services/cloud-api/scripts/smoke-installed.mjs 'C:\实际安装目录\橙果AI.exe' '0.2.2-rc.3.20261204.5'
+```
+
+### 真实用户内测
+
+- [ ] 一名小说作者从全新安装开始，自行激活、选技能、创建小说，至少完成一次候选稿审阅。记录首次卡住的步骤及最终产物。
+- [ ] 一名 AI 漫剧作者走完故事方案、剧本、分镜、生成和交付，记录首个可用镜头、失败步骤及余额变化。
+- [ ] 管理员在试用后汇总两个项目的实际消耗、失败原因、重试情况和作者反馈，按阻碍交付的程度排序。真实供应商费用需要对应账单。
+
+本次只读检查了发行版默认云端 `https://api.orange.tokence.cn/v1/health`，返回 `ok=true`、服务名 `chengguo-cloud-api` 和版本 `0.2.0`。本轮后台和 API 改动在本机联调并随分支交付，上线部署单列。真实用户的使用理解、创作效果与生产计费留给上述两次内测验收。
+
+给首轮内测作者发放 Windows 安装包和个人卡密。安装后打开「橙果AI 工作台」，在「首次使用 · 卡密注册」填写卡密与账户信息，点击「注册并继续激活」，再点击「激活」确认绑定。小说作者在工作台左侧填写作品名并创建小说，然后打开「官方技能」。漫剧作者从「新建 AI 漫剧」开始。管理员记录作者在哪一步首次需要帮助，以及当时作品保存到了哪一步。
