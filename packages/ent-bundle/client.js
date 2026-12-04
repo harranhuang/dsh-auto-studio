@@ -48,7 +48,26 @@ window.__ModuleLoader__.load({
       if (!response.ok || !json || json.ok === false) throw new Error((json && json.error) || ('HTTP ' + response.status))
       return json
     }
-    const errText = error => String(error?.message ?? error)
+    const ERR_MAP = {
+      'Unauthorized': '未登录或登录已过期，请重新激活。',
+      'Forbidden': '无操作权限。',
+      'card not found': '卡密不存在，请检查后重试。',
+      'card already activated': '卡密已被其他账户激活。',
+      'insufficient balance': '账户余额不足，请充值后重试。',
+      'account disabled': '账户已停用，请联系客服。',
+      'device mismatch': '卡密已绑定其他设备，如需换机请联系客服解绑。',
+      'skill not found': '技能不存在或尚未开放。',
+      'upstream error': '上游服务暂时不可用，稍后重试。',
+      'network error': '网络请求失败，请检查网络后重试。',
+    }
+    const errText = error => {
+      const msg = String(error?.message ?? error)
+      for (const [en, zh] of Object.entries(ERR_MAP)) {
+        if (msg.toLowerCase().includes(en.toLowerCase())) return zh
+      }
+      if (/^HTTP [45]\d\d$/.test(msg)) return `请求失败（${msg.slice(5)}），请稍后重试。`
+      return msg
+    }
     const time = value => String(value ?? '').replace('T', ' ').slice(0, 16)
 
     /* ------------------------------------------------------------ 账户与授权（P2） */
@@ -201,15 +220,43 @@ window.__ModuleLoader__.load({
     function AccountCard() {
       const state = useCloud()
       const cloud = state?.cloud
+      const [panel, setPanel] = React.useState(false)
+      const [code, setCode] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [note, setNote] = React.useState(null)
       if (!cloud?.account) return null
       const card = cloud.entitlement?.card
+      const managed = cloud.gatewayMode !== 'customer'
+      const openRecharge = () => {
+        const url = cloud.rechargeUrl
+        if (!url) { setNote({ error: true, message: '暂未配置充值入口，请联系客服获取算力码。' }); return }
+        window.open(url, '_blank', 'noopener')
+        setNote({ message: '已打开充值页：' + url + '。买到算力码后回到这里，点「兑换算力码」输入即可。' })
+        setPanel(true)
+      }
+      const redeem = async () => {
+        if (busy || !code.trim()) return
+        setBusy(true); setNote(null)
+        try {
+          const json = await cloudPost('redeem', { code })
+          const result = json.redeem ?? {}
+          setCode(''); setPanel(false)
+          setNote({ message: '兑换成功：到账 ¥' + result.amountYuan + '，当前余额 ¥' + result.balanceYuan })
+        } catch (err) { setNote({ error: true, message: errText(err) }) } finally { setBusy(false) }
+      }
       const row = (label, value) => h('div', { style: { display: 'grid', gridTemplateColumns: '58px minmax(0,1fr)', gap: 8, fontSize: 10.5, lineHeight: 1.6 } },
         h('span', { style: { color: C.muted } }, label), h('span', { style: { color: C.text } }, value))
       return h('div', { style: { border: '1px solid ' + C.border, borderRadius: 12, padding: 13, marginTop: 12 } },
         row('账户', cloud.account.username),
         row('卡密', card ? (CARD_LABEL[card.type] ?? card.label) + ' · 到期 ' + time(card.expiresAt) : '未激活'),
         cloud.gatewayMode === 'customer' ? row('网关', '企业自有（不扣余额）') : row('余额', '¥' + (cloud.balance?.yuan ?? '—')),
-        h('div', { style: { marginTop: 9, display: 'flex', gap: 8 } },
+        managed && panel ? h('div', { style: { marginTop: 9, display: 'flex', gap: 6 } },
+          h('input', { value: code, onChange: event => setCode(event.target.value), onKeyDown: event => { if (event.key === 'Enter') void redeem() }, placeholder: '粘贴算力码', autoFocus: true, style: { flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid ' + C.border, background: '#fff', color: C.text, fontFamily: 'Consolas, monospace' } }),
+          h(Button, { primary: true, disabled: busy || !code.trim(), onClick: () => { void redeem() } }, busy ? '兑换中…' : '兑换')) : null,
+        note ? h('div', { style: { marginTop: 8 } }, h(Notice, { message: note.message, error: note.error })) : null,
+        h('div', { style: { marginTop: 9, display: 'flex', flexWrap: 'wrap', gap: 8 } },
+          managed ? h(Button, { primary: true, onClick: openRecharge }, '充值') : null,
+          managed ? h(Button, { onClick: () => { setPanel(!panel); setNote(null) } }, '兑换算力码') : null,
           h(Button, { onClick: () => { void refreshCloud() } }, '刷新'),
           h(Button, { onClick: () => { if (confirm('退出登录后需要重新登录才能使用，确定吗？')) void cloudPost('logout').catch(() => {}) } }, '退出登录')))
     }
@@ -816,7 +863,7 @@ window.__ModuleLoader__.load({
       const chip = ([id, label]) => h('button', { key: id, onClick: () => setKind(id), style: { fontSize: 10.5, padding: '2px 8px', borderRadius: 99, border: '1px solid ' + (kind === id ? C.accent : C.border), background: kind === id ? C.accentSoft : 'transparent', color: C.text, cursor: 'pointer' } }, label)
       const thumb = item => h('button', { key: item.id, onClick: () => setPreviewId(item.id), title: item.name, style: { position: 'relative', padding: 0, border: '1px solid ' + C.border, borderRadius: 7, overflow: 'hidden', background: C.code, aspectRatio: '9 / 16', cursor: 'pointer', opacity: item.status === 'rejected' ? 0.45 : 1 } },
         item.file ? h('img', { src: assetUrl(projectId, item), alt: item.name, loading: 'lazy', style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } })
-          : h('div', { style: { padding: 6, fontSize: 10.5, color: item.status === 'failed' ? C.danger : C.muted, lineHeight: 1.5, textAlign: 'left' } }, item.status === 'generating' ? '生成中…' : (item.error || '失败')),
+          : h('div', { style: { padding: 6, fontSize: 10.5, color: item.status === 'failed' ? C.danger : C.muted, lineHeight: 1.5, textAlign: 'left' } }, item.status === 'generating' ? '生成中…' : (item.error ? errText(item.error) : '失败')),
         h('span', { style: { position: 'absolute', left: 4, bottom: 4 } }, h(Pill, { tone: ASSET_STATUS[item.status]?.[1] }, ASSET_STATUS[item.status]?.[0] ?? item.status)))
       const overlay = shown ? h('div', { onClick: () => setPreviewId(null), style: { position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(20,14,8,.72)', display: 'grid', placeItems: 'center', padding: 24 } },
         h('div', { onClick: event => event.stopPropagation(), style: { maxWidth: 'min(560px, 92vw)', maxHeight: '92vh', overflowY: 'auto', background: C.surface, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -833,7 +880,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '图片画廊'), h(Pill, { tone: 'accent' }, shot ? shot.id.split('-').pop() : '全部')),
         h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 8 } }, GALLERY_KINDS.map(chip)),
         items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 6 } }, items.map(thumb))
-          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shot ? `${shot.id} 还没有关联的图片。可以在下面让管家生成本镜关键帧，或先为人物和场景生成参考图。` : '还没有图片。分镜完成后，可以在这里为人物、场景、镜头和封面生成。'),
+          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + errText(list.error) : shot ? `${shot.id} 还没有关联的图片。可以在下面让管家生成本镜关键帧，或先为人物和场景生成参考图。` : '还没有图片。分镜完成后，可以在这里为人物、场景、镜头和封面生成。'),
         h('div', { style: { fontSize: 11, color: C.muted, margin: '10px 0 5px' } }, '让管家生成（点击复制指令，粘贴到对话框发送；按所选模型扣账户余额）'),
         h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, targets.map(([kindName, target, label]) => h(Button, { key: kindName + (target ?? ''), disabled: action.busy, onClick: () => askSteward(kindName, target) }, action.busy ? '处理中…' : label))),
         !shown && action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null,
@@ -871,7 +918,7 @@ window.__ModuleLoader__.load({
           h('div', { title: item.name, style: { color: C.ink, fontWeight: 650, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, item.name),
           h('div', null, h(Pill, { tone: VIDEO_STATUS[item.status]?.[1] }, VIDEO_STATUS[item.status]?.[0] ?? item.status), ' ', `${item.duration_s}s · ${item.resolution} · ${item.ratio}`),
           money(item) ? h('div', null, money(item)) : null,
-          item.error ? h('div', { style: { color: item.status === 'failed' ? C.danger : C.muted } }, item.error) : null))
+          item.error ? h('div', { style: { color: item.status === 'failed' ? C.danger : C.muted } }, errText(item.error)) : null))
       const overlay = shown ? h('div', { onClick: () => setPreviewId(null), style: { position: 'fixed', inset: 0, zIndex: 50, background: 'rgba(20,14,8,.72)', display: 'grid', placeItems: 'center', padding: 24 } },
         h('div', { onClick: event => event.stopPropagation(), style: { maxWidth: 'min(420px, 92vw)', maxHeight: '92vh', overflowY: 'auto', background: C.surface, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
           h('video', { src: videoUrl(projectId, shown), controls: true, autoPlay: true, style: { maxWidth: '100%', maxHeight: '68vh', borderRadius: 8, background: '#000' } }),
@@ -882,7 +929,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { border: '1px solid ' + C.border, borderRadius: 12, padding: 12, background: C.surface } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } }, h('span', { style: { fontSize: 12, fontWeight: 700, color: C.ink } }, '视频画廊'), h(Pill, { tone: 'accent' }, shotId ? shotId.split('-').pop() : '全部')),
         items.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, items.map(row))
-          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + list.error : shotId ? `${shotId} 还没有视频。` : '还没有视频任务。分镜提示词写好后，可以让管家为镜头生成视频。'),
+          : h(Muted, { style: { fontSize: 11 } }, list.status === 'error' ? '读取失败：' + errText(list.error) : shotId ? `${shotId} 还没有视频。` : '还没有视频任务。分镜提示词写好后，可以让管家为镜头生成视频。'),
         h('div', { style: { fontSize: 10.5, color: C.muted, margin: '10px 0 5px', lineHeight: 1.5 } }, '视频在云端生成，通常要几分钟；关闭应用后任务仍保留，重新打开会继续取回成片。目前只支持文生视频。'),
         shotId ? h(Button, { disabled: action.busy, onClick: ask }, action.busy ? '处理中…' : '让管家生成本镜视频') : null,
         action.notice ? h('div', { style: { marginTop: 8 } }, h(Notice, action.notice)) : null,
@@ -904,7 +951,7 @@ window.__ModuleLoader__.load({
         const b = result.build
         return `已生成${b.draft ? '部分' : '完整'}预览：${b.shotsInPreview}/${b.shots} 镜，${b.previewSeconds} 秒${b.draft ? `，缺 ${b.missing.length} 镜，见下方清单` : ''}`
       })
-      if (!report) return h(Muted, null, check.status === 'error' ? '读取失败：' + check.error : '检查交付状态…')
+      if (!report) return h(Muted, null, check.status === 'error' ? '读取失败：' + errText(check.error) : '检查交付状态…')
       const totals = report.totals
       const row = item => h('div', { key: item.id, style: { display: 'grid', gridTemplateColumns: '132px 78px minmax(0,1fr)', gap: 8, alignItems: 'center', padding: '5px 0', borderBottom: '1px solid ' + C.border, fontSize: 11.5 } },
         h('span', { style: { color: C.ink, fontWeight: 650 } }, item.id),
@@ -939,7 +986,7 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState({})
       const action = useAction(async () => { setDraft({}); await reloadShot(); await reload?.() })
       const data = shot.data
-      if (!data) return h(Muted, null, shot.status === 'error' ? '读取失败：' + shot.error : '读取镜头…')
+      if (!data) return h(Muted, null, shot.status === 'error' ? '读取失败：' + errText(shot.error) : '读取镜头…')
       const value = key => (key in draft ? draft[key] : data.shot[key])
       const edit = key => text => setDraft(current => ({ ...current, [key]: text }))
       const save = () => action.run(() => api(`/projects/${projectId}/shots/${shotId}`, { method: 'PUT', body: { fields: draft } }), result => (result.unchanged ? '没有改动' : `${shotId} 已保存${result.revokedGates?.length ? `，门禁 ${result.revokedGates.join('、')} 已失效` : ''}`))
@@ -1054,7 +1101,7 @@ window.__ModuleLoader__.load({
           h(Notice, action.notice ?? {}),
           meta && !editing ? h(Muted, { style: { marginBottom: 8 } }, meta) : null,
           editing ? h(TextArea, { value: draft, onChange: setDraft, minHeight: 420 })
-            : !loaded ? h(Muted, null, doc.status === 'error' ? '读取失败：' + doc.error : '读取中…')
+            : !loaded ? h(Muted, null, doc.status === 'error' ? '读取失败：' + errText(doc.error) : '读取中…')
               : content ? h(Prose, { text: content, maxHeight: 620 })
                 : h(Muted, null, '还没有素材。点右上角「导入素材」，粘贴你要改编的故事或小说；没有素材时，Agent 会按你在会话里的描述原创。'))
         )
@@ -1178,7 +1225,7 @@ window.__ModuleLoader__.load({
         section('本阶段边界'),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, color: C.muted, fontSize: 10.5, lineHeight: 1.5 } },
           (status?.storyboard
-            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片与视频由管家选模型生成（按所选模型计费），结果进资产库与视频画廊；图生图、图生视频尚未实现', '• 交付中心在本机把已有成片拼成预览并输出分镜表、台词表、字幕和 manifest，不扣费；缺成片的镜头逐条列出，不会补画面']
+            ? ['• AI 漫剧：故事方案 → 剧本 → 分镜 → 提示词', '• 门禁只由你批准，批准人记为当前账户', '• 官方技能在云端执行，结果直接写入项目，Agent 只收到摘要', '• 图片与视频由管家选模型生成（按所选模型计费），结果进资产库与视频画廊；目前只支持用文字生成图片和视频，暂不支持用参考图生成', '• 交付中心在本机把已有成片拼成预览并输出分镜表、台词表、字幕和 manifest，不扣费；缺成片的镜头逐条列出，不会补画面']
             : ['• 小说生产线', '• 门禁与采纳只由你操作，批准人记为当前账户', '• Agent 产出的正文先进入候选区', '• 不显示生图、视频与媒体任务']
           ).map(text => h('div', { key: text }, text))),
         h('div', { style: { marginTop: 25, paddingTop: 14, borderTop: '1px solid ' + C.border, fontSize: 9.5, color: C.muted, lineHeight: 1.6 } },

@@ -81,7 +81,7 @@ export class CloudClient {
   constructor(ctx, { appVersion }) {
     this.ctx = ctx
     this.appVersion = appVersion
-    this.state = { phase: 'starting', account: null, entitlement: null, balance: null, gatewayMode: 'managed', error: null, checkedAt: null }
+    this.state = { phase: 'starting', account: null, entitlement: null, balance: null, gatewayMode: 'managed', rechargeUrl: '', error: null, checkedAt: null }
     this.listeners = new Set()
     this.timer = undefined
     this.refreshing = undefined
@@ -105,6 +105,7 @@ export class CloudClient {
       entitlement: s.entitlement,
       balance: s.balance,
       gatewayMode: s.gatewayMode,
+      rechargeUrl: s.rechargeUrl ?? '',
       error: s.error,
       checkedAt: s.checkedAt,
     }
@@ -158,6 +159,14 @@ export class CloudClient {
     const result = await this.request('POST', '/v1/client/activate', { code }, access)
     await this.loadMe()
     return result.entitlement
+  }
+
+  /** 兑换算力码：成功后立刻刷新账户状态（余额、充值链接），返回云端的兑换结果。 */
+  async redeem(code) {
+    const access = await this.requireAccess()
+    const result = await this.request('POST', '/v1/client/redeem', { code }, access)
+    await this.loadMe().catch(() => {})
+    return result
   }
 
   async changePassword(body) {
@@ -355,7 +364,7 @@ export class CloudClient {
     try {
       const access = this.access ?? await this.requireAccess()
       const me = await this.request('GET', '/v1/client/me', undefined, access)
-      this.set({ phase: 'ready', account: me.account, entitlement: me.entitlement, balance: me.balance, gatewayMode: me.gatewayMode, error: null })
+      this.set({ phase: 'ready', account: me.account, entitlement: me.entitlement, balance: me.balance, gatewayMode: me.gatewayMode, rechargeUrl: me.rechargeUrl ?? '', error: null })
       await this.applyGatewayMode(me.gatewayMode)
     } catch (error) {
       if (error instanceof CloudError && error.status === 401) { await this.refresh(); return }

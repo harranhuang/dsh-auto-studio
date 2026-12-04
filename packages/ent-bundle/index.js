@@ -131,7 +131,7 @@ function approverName(cloud) {
 /** 锁定时仍可访问的路由：状态与登录激活。其余写操作在锁定时一律拒绝。 */
 const OPEN_ROUTES = new Set([
   'GET /ping', 'GET /bootstrap', 'GET /cloud/status',
-  'POST /cloud/login', 'POST /cloud/register', 'POST /cloud/logout', 'POST /cloud/activate', 'POST /cloud/retry',
+  'POST /cloud/login', 'POST /cloud/register', 'POST /cloud/logout', 'POST /cloud/activate', 'POST /cloud/redeem', 'POST /cloud/retry',
 ])
 
 export function apply(ctx) {
@@ -197,6 +197,11 @@ export function apply(ctx) {
           case 'POST /cloud/activate': {
             const body = await readJsonBody(req)
             await cloudCall(res, cloud, async () => ({ entitlement: await cloud.activate(String(body.code ?? '')) }))
+            return
+          }
+          case 'POST /cloud/redeem': {
+            const body = await readJsonBody(req)
+            await cloudCall(res, cloud, async () => ({ redeem: await cloud.redeem(String(body.code ?? '')) }))
             return
           }
           case 'POST /cloud/retry':

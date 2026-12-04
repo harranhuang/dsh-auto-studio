@@ -9,7 +9,7 @@
  */
 import type { Database, Queryable } from './db.ts'
 import { HttpError } from './errors.ts'
-import { newId } from './security.ts'
+import { cardHint, hashCardCode, newCardCode, newId, normalizeCardCode } from './security.ts'
 
 export const MICRO = 1_000_000
 
@@ -215,4 +215,108 @@ export class Billing {
     for (const row of stale) await this.release(row.id, { errorCode: 'stale_hold', latencyMs: 0 })
     return stale.length
   }
+}
+
+/* ------------------------------------------------------------ 算力充值码 */
+
+/** 固定面额档（微元）。 */
+export const RECHARGE_TIERS = [20, 50, 100, 200, 500] as const
+export type RechargeTier = typeof RECHARGE_TIERS[number]
+
+function tierToMicro(tier: number): number {
+  if (!RECHARGE_TIERS.includes(tier as RechargeTier)) throw new HttpError(400, 'invalid_tier', '面额必须是 20/50/100/200/500 元')
+  return tier * MICRO
+}
+
+/** 算力充值码：生成、导出、兑换、禁用。与时长卡密（Licensing）完全分离。 */
+export class Recharge {
+  private readonly db: Database
+  private readonly secretKey: string
+  constructor(db: Database, secretKey: string) {
+    this.db = db
+    this.secretKey = secretKey
+  }
+
+  /** 批量生成。明文码只返回一次，不入库明文。 */
+  async generate(input: { tier: number; quantity: number; note?: string }): Promise<{ batchId: string; codes: string[]; tier: number }> {
+    const amountMicro = tierToMicro(input.tier)
+    const quantity = Math.floor(Number(input.quantity))
+    if (!(quantity >= 1 && quantity <= 1000)) throw new HttpError(400, 'invalid_quantity', '每批 1–1000 张')
+    const batchId = newId('rbat')
+    const codes: string[] = []
+    await this.db.tx(async (tx) => {
+      for (let index = 0; index < quantity; index++) {
+        const code = newCardCode()
+        codes.push(code)
+        await tx.query(
+          `INSERT INTO recharge_codes (id, code_hash, code_hint, amount_micro, batch_id, note)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [newId('rcg'), hashCardCode(this.secretKey, code), cardHint(code), amountMicro, batchId, clipNote(input.note)],
+        )
+      }
+    })
+    return { batchId, codes, tier: input.tier }
+  }
+
+  /** 登录用户兑换：一次性，并发只成功一次。返回新余额。 */
+  async redeem(accountId: string, rawCode: string): Promise<{ amountYuan: string; balanceYuan: string }> {
+    const code = normalizeCardCode(rawCode)
+    if (!code) throw new HttpError(400, 'invalid_code', '兑换码格式不正确')
+    return this.db.tx(async (tx) => {
+      const row = (await tx.query<{ id: string; amount_micro: string; status: string }>(
+        'SELECT id, amount_micro, status FROM recharge_codes WHERE code_hash = $1 FOR UPDATE',
+        [hashCardCode(this.secretKey, code)],
+      )).rows[0]
+      if (!row) throw new HttpError(404, 'code_not_found', '兑换码不存在，请检查后重新输入')
+      if (row.status === 'disabled') throw new HttpError(403, 'code_disabled', '该兑换码已被停用，请联系客服')
+      if (row.status === 'redeemed') throw new HttpError(409, 'code_redeemed', '该兑换码已被使用')
+      const amountMicro = Number(row.amount_micro)
+      const claimed = (await tx.query(
+        `UPDATE recharge_codes SET status = 'redeemed', redeemed_by = $2, redeemed_at = now() WHERE id = $1 AND status = 'unused' RETURNING id`,
+        [row.id, accountId],
+      )).rowCount
+      if (!claimed) throw new HttpError(409, 'code_redeemed', '该兑换码已被使用')
+      let balance = 0
+      try {
+        balance = await applyLedger(tx, { accountId, kind: 'redeem', amount: amountMicro, reason: `兑换码充值 ${cardHint(code)}` })
+      } catch (error) {
+        // 理论不可达（充值总是正数）；保持码状态一致。
+        if (error instanceof HttpError && error.code === 'insufficient_balance') {
+          await tx.query(`UPDATE recharge_codes SET status = 'unused', redeemed_by = NULL, redeemed_at = NULL WHERE id = $1`, [row.id])
+        }
+        throw error
+      }
+      return { amountYuan: microToYuan(amountMicro), balanceYuan: microToYuan(balance) }
+    })
+  }
+
+  /** 列表（管理后台）。 */
+  async list(q: { status?: string; batch?: string; q?: string }): Promise<{ total: number; data: unknown[] }> {
+    const where: string[] = []
+    const params: unknown[] = []
+    if (q.status && q.status !== 'unused' && q.status !== 'redeemed' && q.status !== 'disabled' && q.status !== 'all') {
+      // no-op
+    } else if (q.status && q.status !== 'all') { params.push(q.status); where.push(`status = $${params.length}`) }
+    if (q.batch) { params.push(q.batch); where.push(`batch_id = $${params.length}`) }
+    if (q.q) { params.push(`%${q.q}%`); where.push(`code_hint LIKE $${params.length}`) }
+    const filter = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const total = Number((await this.db.query(`SELECT count(*)::int FROM recharge_codes ${filter}`, params)).rows[0]!.count)
+    const rows = (await this.db.query(
+      `SELECT r.id, r.code_hint, r.amount_micro, r.status, r.batch_id, r.note, r.redeemed_at, r.created_at,
+              a.username AS redeemed_username
+         FROM recharge_codes r LEFT JOIN accounts a ON a.id = r.redeemed_by
+         ${filter} ORDER BY r.created_at DESC LIMIT 500`, params,
+    )).rows
+    return { total, data: rows.map(row => ({ ...row, amount_yuan: microToYuan(Number(row.amount_micro)) })) }
+  }
+
+  /** 禁用（未使用的码）。 */
+  async disable(id: string): Promise<void> {
+    const result = await this.db.query(`UPDATE recharge_codes SET status = 'disabled' WHERE id = $1 AND status = 'unused'`, [id])
+    if (!result.rowCount) throw new HttpError(409, 'cannot_disable', '只能禁用未使用的兑换码')
+  }
+}
+
+function clipNote(note: unknown): string {
+  return String(note ?? '').trim().slice(0, 200)
 }

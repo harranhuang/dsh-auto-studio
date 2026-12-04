@@ -1,6 +1,6 @@
 import '@refinedev/antd/dist/reset.css'
 
-import { ApiOutlined, AppstoreOutlined, AuditOutlined, CreditCardOutlined, DashboardOutlined, DesktopOutlined, LineChartOutlined, RobotOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons'
+import { ApiOutlined, AppstoreOutlined, AuditOutlined, CreditCardOutlined, DashboardOutlined, DesktopOutlined, LineChartOutlined, RobotOutlined, SettingOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { ErrorComponent, ThemedLayout, ThemedTitle, useNotificationProvider } from '@refinedev/antd'
 import { Authenticated, Refine } from '@refinedev/core'
 import routerProvider, { CatchAllNavigate, NavigateToResource } from '@refinedev/react-router'
@@ -17,6 +17,7 @@ import { CardsPage } from './pages/cards'
 import { LoginPage } from './pages/login'
 import { AuditPage, DevicesPage, ModelsPage, SettingsPage, SkillsPage, UpstreamPage, UsagePage } from './pages/misc'
 import { OverviewPage } from './pages/overview'
+import { RechargeCodesPage } from './pages/recharge'
 import { i18nProvider } from './i18n'
 import { authProvider, dataProvider } from './providers'
 
@@ -29,13 +30,14 @@ const resources = [
   { name: 'overview', list: '/', meta: { label: '总览', icon: <DashboardOutlined /> } },
   { name: 'accounts', list: '/accounts', meta: { label: '账户与余额', icon: <TeamOutlined /> } },
   { name: 'cards', list: '/cards', meta: { label: '卡密', icon: <CreditCardOutlined /> } },
+  { name: 'recharge-codes', list: '/recharge-codes', meta: { label: '算力码', icon: <ThunderboltOutlined /> } },
   { name: 'devices', list: '/devices', meta: { label: '设备', icon: <DesktopOutlined /> } },
   { name: 'usage', list: '/usage', meta: { label: '用量与错误', icon: <LineChartOutlined /> } },
   { name: 'models', list: '/models', meta: { label: '模型与价格', icon: <RobotOutlined /> } },
   { name: 'upstream', list: '/upstream', meta: { label: '上游网关', icon: <ApiOutlined /> } },
   { name: 'skills', list: '/skills', meta: { label: '技能上下架', icon: <AppstoreOutlined /> } },
   { name: 'audit', list: '/audit', meta: { label: '操作日志', icon: <AuditOutlined /> } },
-  { name: 'settings', list: '/settings', meta: { label: '管理员密码', icon: <SettingOutlined /> } },
+  { name: 'settings', list: '/settings', meta: { label: '设置', icon: <SettingOutlined /> } },
 ]
 
 function Root() {
@@ -57,6 +59,7 @@ function Root() {
                 <Route index element={<OverviewPage />} />
                 <Route path="/accounts" element={<AccountsPage />} />
                 <Route path="/cards" element={<CardsPage />} />
+                <Route path="/recharge-codes" element={<RechargeCodesPage />} />
                 <Route path="/devices" element={<DevicesPage />} />
                 <Route path="/usage" element={<UsagePage />} />
                 <Route path="/models" element={<ModelsPage />} />

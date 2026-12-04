@@ -379,6 +379,46 @@ try {
       if (!(down instanceof cloudModule.CloudError) || down.code !== 'unreachable' || polls !== 21) fail(`image polling must give up after 20 dropped polls in a row, got ${down?.code} after ${polls} polls`)
       ok('cloud client: image runs submit a job and poll the image endpoint, refresh the balance every time, restore failures as errors')
     }
+    // 回归（P7）：兑换算力码走 POST /v1/client/redeem；成功后立刻刷新账户（余额、充值链接）；失败原样抛出云端错误码，且不改动余额。
+    {
+      const realFetch = globalThis.fetch
+      const calls = []
+      const bodies = []
+      let mode = 'ok'
+      globalThis.fetch = async (url, init) => {
+        const pathname = new URL(String(url)).pathname
+        calls.push(`${init?.method ?? 'GET'} ${pathname}`)
+        if (pathname === '/v1/client/redeem') {
+          bodies.push(JSON.parse(String(init.body)))
+          if (mode === 'used') return Response.json({ error: { code: 'code_redeemed', message: '该兑换码已被使用' } }, { status: 409 })
+          return Response.json({ amountYuan: '20', balanceYuan: '25' })
+        }
+        if (pathname === '/v1/client/me') return Response.json({ account: { id: 'a1', username: 'tester' }, entitlement: { active: true }, balance: { micro: 25000000, yuan: '25' }, gatewayMode: 'managed', rechargeUrl: 'https://shop.example.com/recharge' })
+        return Response.json({})
+      }
+      let result
+      let failure
+      let balanceAfterFailure
+      let callsAfterSuccess
+      try {
+        result = await client.redeem('CG-AAAA-BBBB-CCCC-DDDD')
+        callsAfterSuccess = [...calls]
+        const snapshotAfterSuccess = client.snapshot()
+        mode = 'used'
+        failure = await client.redeem('CG-AAAA-BBBB-CCCC-DDDD').catch(error => error)
+        balanceAfterFailure = client.snapshot().balance?.yuan
+        if (snapshotAfterSuccess.balance?.yuan !== '25') fail(`redeem must refresh the balance right away, got ${snapshotAfterSuccess.balance?.yuan}`)
+        if (snapshotAfterSuccess.rechargeUrl !== 'https://shop.example.com/recharge') fail('the recharge url from the cloud must reach the snapshot')
+      } finally {
+        globalThis.fetch = realFetch
+      }
+      if (result?.amountYuan !== '20' || result.balanceYuan !== '25') fail('a successful redeem must return amountYuan and balanceYuan')
+      if (callsAfterSuccess.join('|') !== ['POST /v1/client/redeem', 'GET /v1/client/me'].join('|')) fail(`redeem must post the code then reload the account, got ${callsAfterSuccess.join(', ')}`)
+      if (bodies[0]?.code !== 'CG-AAAA-BBBB-CCCC-DDDD') fail('the code is sent to the cloud as given')
+      if (!(failure instanceof cloudModule.CloudError) || failure.status !== 409 || failure.code !== 'code_redeemed') fail(`a used code must be restored as CloudError 409/code_redeemed, got ${failure?.status}/${failure?.code}`)
+      if (balanceAfterFailure !== '25') fail('a failed redeem must not change the balance')
+      ok('cloud client: redeem posts the code, refreshes balance and recharge url, restores a used code as an error')
+    }
     await client.writeSession({ refreshToken: 'r-1' })
     await client.clearSession()
     if (refs.has('CHENGGUO_ACCESS_TOKEN') || records.size) fail('logout must clear the stored session and token')

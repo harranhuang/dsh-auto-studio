@@ -448,4 +448,67 @@ describe('管理员', () => {
     const locked = await call('POST', '/v1/admin/login', { body: { username: 'owner', password: 'owner-password-123' } })
     assert.equal(locked.status, 429)
   })
+
+  test('算力码：生成、兑换、查列表、禁用', async () => {
+    // 生成 2 张 20 元码
+    const gen = await admin('POST', '/recharge-codes', { tier: 20, quantity: 2, note: '测试批次' })
+    assert.equal(gen.status, 200)
+    assert.equal(gen.json.codes.length, 2)
+    assert.equal(gen.json.tier, 20)
+    const [code1, code2] = gen.json.codes as string[]
+
+    // 注册用户并充值后兑换
+    const session = await register('recharge-user')
+    const redeem = await call('POST', '/v1/client/redeem', { token: session.accessToken, body: { code: code1 } })
+    assert.equal(redeem.status, 200)
+    assert.equal(redeem.json.amountYuan, '20')
+
+    // /me 返回新余额和 rechargeUrl 字段
+    const me = await call('GET', '/v1/client/me', { token: session.accessToken })
+    assert.equal(me.json.balance.yuan, '20')
+    assert.ok('rechargeUrl' in me.json)
+
+    // 重复兑换同一张码应报 409
+    const dupe = await call('POST', '/v1/client/redeem', { token: session.accessToken, body: { code: code1 } })
+    assert.equal(dupe.status, 409)
+
+    // 格式不正确的码报 400
+    const bad = await call('POST', '/v1/client/redeem', { token: session.accessToken, body: { code: 'NOT-A-VALID-CODE' } })
+    assert.equal(bad.status, 400)
+
+    // 管理员禁用第二张码
+    const list = await admin('GET', '/recharge-codes')
+    const row2 = (list.json.data as { code_hint: string; id: string }[]).find(r => r.code_hint.endsWith(code2!.slice(-4)))
+    assert.ok(row2, '找不到 code2 的列表记录')
+    const dis = await admin('POST', `/recharge-codes/${row2!.id}/disable`)
+    assert.equal(dis.status, 200)
+
+    // 禁用后兑换报 403
+    const disRedeem = await call('POST', '/v1/client/redeem', { token: session.accessToken, body: { code: code2 } })
+    assert.equal(disRedeem.status, 403)
+
+    // 已禁用的码不能再禁用
+    const disAgain = await admin('POST', `/recharge-codes/${row2!.id}/disable`)
+    assert.equal(disAgain.status, 409)
+  })
+
+  test('充值链接：设置与读取', async () => {
+    const before = await admin('GET', '/settings/recharge-url')
+    assert.equal(before.status, 200)
+    assert.ok('rechargeUrl' in before.json)
+
+    const set = await admin('PATCH', '/settings/recharge-url', { rechargeUrl: 'https://faka.example.com/chengguo' })
+    assert.equal(set.status, 200)
+
+    const after = await admin('GET', '/settings/recharge-url')
+    assert.equal(after.json.rechargeUrl, 'https://faka.example.com/chengguo')
+
+    // 格式错误的链接报 400
+    const bad = await admin('PATCH', '/settings/recharge-url', { rechargeUrl: 'not-a-url' })
+    assert.equal(bad.status, 400)
+
+    // 清空链接（允许空字符串）
+    const clear = await admin('PATCH', '/settings/recharge-url', { rechargeUrl: '' })
+    assert.equal(clear.status, 200)
+  })
 })

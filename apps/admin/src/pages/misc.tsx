@@ -290,7 +290,7 @@ const ACTION_LABEL: Record<string, string> = {
   'card.disable': '禁用卡密', 'card.enable': '恢复卡密', 'card.revoke': '撤销卡密', 'card.unbind': '解绑设备', 'card.delete': '删除卡密',
   'account.disable': '停用账户', 'account.enable': '恢复账户', 'account.gateway': '修改网关模式', 'account.reset_password': '重置用户密码',
   'balance.credit': '增加余额', 'balance.debit': '扣减余额', 'model.create': '新增模型', 'model.update': '修改模型',
-  'upstream.update': '修改上游网关', 'skill.list': '上架技能', 'skill.unlist': '下架技能',
+  'upstream.update': '修改上游网关', 'recharge.generate': '生成算力码', 'recharge.disable': '禁用算力码', 'recharge.url_update': '修改充值链接', 'skill.list': '上架技能', 'skill.unlist': '下架技能',
 }
 
 export function AuditPage() {
@@ -308,10 +308,37 @@ export function AuditPage() {
 
 /* ------------------------------------------------------------------ 管理员密码 */
 
+function RechargeUrlCard() {
+  const { message } = App.useApp()
+  const { query } = useCustom<any>({ url: '/settings/recharge-url', method: 'get' })
+  const current: string | undefined = query.data?.data?.rechargeUrl
+  return (
+    <Card title="充值链接（发卡网）" style={{ maxWidth: 520 }} loading={query.isLoading}>
+      <Typography.Paragraph type="secondary">用户在桌面端点“充值”后会跳转到这里购买算力码，买到后回到桌面端输入兑换。留空表示暂未配置。</Typography.Paragraph>
+      {current !== undefined && (
+        <Form layout="vertical" initialValues={{ rechargeUrl: current }} onFinish={async (values) => {
+          try {
+            await api('PATCH', '/settings/recharge-url', { rechargeUrl: values.rechargeUrl ?? '' })
+            message.success('已保存')
+            void query.refetch()
+          } catch (error) { message.error((error as { message: string }).message) }
+        }}>
+          <Form.Item name="rechargeUrl" label="发卡网链接" rules={[{ pattern: /^https?:\/\/.+/, message: '必须以 http:// 或 https:// 开头' }]}>
+            <Input placeholder="https://" allowClear />
+          </Form.Item>
+          <Button type="primary" htmlType="submit">保存</Button>
+        </Form>
+      )}
+    </Card>
+  )
+}
+
 export function SettingsPage() {
   const { message } = App.useApp()
   const [form] = Form.useForm()
   return (
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <RechargeUrlCard />
     <Card title="修改管理员密码" style={{ maxWidth: 520 }}>
       <Form form={form} layout="vertical" onFinish={async (values) => {
         if (values.newPassword !== values.confirm) return message.error('两次输入的新密码不一致')
@@ -326,5 +353,6 @@ export function SettingsPage() {
         <Button type="primary" htmlType="submit">修改</Button>
       </Form>
     </Card>
+    </Space>
   )
 }

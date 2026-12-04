@@ -13,7 +13,7 @@ import { Readable } from 'node:stream'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 
 import { Admins, Attempts, audit } from './admin.ts'
-import { Billing, microToYuan, type ModelRow, yuanToMicro } from './billing.ts'
+import { Billing, Recharge, microToYuan, type ModelRow, yuanToMicro } from './billing.ts'
 import type { CloudConfig } from './config.ts'
 import type { Database } from './db.ts'
 import { HttpError } from './errors.ts'
@@ -43,6 +43,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const upstreamFetch = deps.fetch ?? fetch
   const licensing = new Licensing(db, config)
   const billing = new Billing(db)
+  const recharge = new Recharge(db, config.secretKey)
   const upstream = new Upstream(db, config.secretKey)
   const catalog = new Catalog(db, upstream, upstreamFetch)
   const admins = new Admins(db, config, licensing.signer)
@@ -130,11 +131,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const auth = await clientAuth(request)
     const entitlement = await licensing.entitlement(auth.account, auth.fingerprint)
     const fresh = await licensing.account(auth.account.id)
+    const rechargeUrl = (await db.query<{ value: string }>(`SELECT value FROM settings WHERE key = 'recharge.url'`)).rows[0]?.value ?? ''
     return {
       account: { id: fresh.id, username: fresh.username, createdAt: new Date(fresh.created_at).toISOString() },
       entitlement,
       balance: { micro: fresh.balance, yuan: microToYuan(fresh.balance) },
       gatewayMode: fresh.gateway_mode,
+      rechargeUrl,
       serverTime: new Date().toISOString(),
     }
   })
@@ -151,10 +154,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
   })
 
+  /** 兑换算力码：登录后一次性兑换，余额即时到账。 */
+  app.post('/v1/client/redeem', async (request) => {
+    const auth = await clientAuth(request)
+    await attempts.check('redeem', auth.account.id, 10, 15)
+    try {
+      const result = await recharge.redeem(auth.account.id, body<{ code: string }>(request).code)
+      return result
+    } catch (error) {
+      if (error instanceof HttpError && ['code_not_found', 'code_redeemed', 'code_disabled'].includes(error.code)) {
+        await attempts.fail('redeem', auth.account.id)
+      }
+      throw error
+    }
+  })
+
   app.get('/v1/client/ledger', async (request) => {
     const auth = await clientAuth(request)
     const rows = (await db.query<{ kind: string; amount: number; balance_after: number; reason: string; created_at: string }>(
-      `SELECT kind, amount, balance_after, reason, created_at FROM ledger WHERE account_id = $1 AND kind IN ('admin_credit', 'admin_debit')
+      `SELECT kind, amount, balance_after, reason, created_at FROM ledger WHERE account_id = $1 AND kind IN ('admin_credit', 'admin_debit', 'redeem')
         ORDER BY created_at DESC LIMIT 50`, [auth.account.id],
     )).rows
     const usage = (await db.query<{ day: string; calls: number; charged: number; input: number; output: number }>(
@@ -704,6 +722,48 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     await log(request, admin, 'model.update', id, input)
     return adminModel((await billing.model(id))!)
   })
+
+  /* ---------------------------------------------------------------- 算力充值码（管理后台） */
+
+  adminRoute('GET', '/recharge-codes', async (request) => {
+    const q = request.query as { status?: string; batch?: string; q?: string }
+    return recharge.list(q)
+  })
+
+  adminRoute('POST', '/recharge-codes', async (request, admin) => {
+    const input = body<{ tier: number; quantity: number; note?: string }>(request)
+    const result = await recharge.generate(input)
+    await log(request, admin, 'recharge.generate', result.batchId, { tier: result.tier, quantity: result.codes.length, note: input.note ?? '' })
+    return result
+  })
+
+  adminRoute('POST', '/recharge-codes/:id/disable', async (request, admin) => {
+    const { id } = request.params as { id: string }
+    await recharge.disable(id)
+    await log(request, admin, 'recharge.disable', id, {})
+    return { ok: true }
+  })
+
+  /* ---------------------------------------------------------------- 充值跳转链接设置 */
+
+  adminRoute('GET', '/settings/recharge-url', async () => {
+    const row = (await db.query<{ value: string }>(`SELECT value FROM settings WHERE key = 'recharge.url'`)).rows[0]
+    return { rechargeUrl: row?.value ?? '' }
+  })
+
+  adminRoute('PATCH', '/settings/recharge-url', async (request, admin) => {
+    const { rechargeUrl } = body<{ rechargeUrl: string }>(request)
+    const url = String(rechargeUrl ?? '').trim()
+    if (url && !/^https?:\/\/.+/.test(url)) throw new HttpError(400, 'invalid_url', '链接必须以 http:// 或 https:// 开头')
+    await db.query(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('recharge.url', $1, now())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [url],
+    )
+    await log(request, admin, 'recharge.url_update', 'recharge.url', { url })
+    return { ok: true }
+  })
+
 
   /* 上游网关 */
   adminRoute('GET', '/upstream', async () => upstream.describe())
